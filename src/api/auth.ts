@@ -6,6 +6,7 @@ import { invalidateCache } from "../utils/apiCache";
 import {
   clearTokens,
   getAccessToken,
+  getAnyAppCache,
   getRefreshToken,
   setAccessToken,
   setRefreshToken,
@@ -165,6 +166,21 @@ export async function proactiveTokenRefresh(): Promise<void> {
 // istante o a pochi secondi di distanza.
 const CURRENT_USER_CACHE_TTL_MS = 15_000;
 let _currentUserCache: { value: any; expiresAt: number } | null = null;
+
+/**
+ * Profilo da usare quando il server non è raggiungibile ma un token c'è.
+ * Si preferisce quello salvato dal prefetch (ha i dati reali: username,
+ * email, foto); se manca — prima apertura mai andata online — si restituisce
+ * comunque un oggetto non nullo, perché ciò che conta per chi chiama è
+ * sapere che la sessione esiste, non quali dati contenga.
+ *
+ * Non si scrive in _currentUserCache: è una risposta di ripiego, e al
+ * ritorno della rete deve essere rifatta la richiesta vera.
+ */
+async function offlineUser(token: string): Promise<any> {
+  const cached = await getAnyAppCache<any>("profile");
+  return cached ?? { offline: true, token };
+}
 let _currentUserPromise: Promise<any> | null = null;
 
 export function invalidateCurrentUserCache(): void {
@@ -184,25 +200,52 @@ export async function getCurrentUserJWT() {
 
     if (!token) return null;
 
-    let res = await fetch(`${API_URL}/jwt-user/`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-
-    if (res.status === 401) {
-      console.warn("🔁 Token scaduto, provo a rinnovarlo...");
-      const newToken = await refreshTokenIfNeeded();
-
-      if (!newToken) return null;
-
-      token = newToken;
+    let res: Response;
+    try {
       res = await fetch(`${API_URL}/jwt-user/`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
       });
+    } catch {
+      // Server irraggiungibile: NON significa che la sessione non sia più
+      // valida. Chi chiama interpreta `null` come "non autenticato" e manda
+      // al login, buttando fuori un utente che ha token validi solo perché
+      // manca la rete — e rendendo inutile tutta la modalità offline. Si
+      // restituisce il profilo salvato in locale: i token restano dove sono
+      // e l'app continua a funzionare sui dati in cache.
+      return offlineUser(token);
     }
+
+    if (res.status === 401) {
+      console.warn("🔁 Token scaduto, provo a rinnovarlo...");
+      let newToken: string | null = null;
+      try {
+        newToken = await refreshTokenIfNeeded();
+      } catch {
+        // Anche il refresh è fallito per assenza di rete, non perché il
+        // refresh token sia stato rifiutato: stessa logica di sopra.
+        return offlineUser(token);
+      }
+
+      if (!newToken) return null;
+
+      token = newToken;
+      try {
+        res = await fetch(`${API_URL}/jwt-user/`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+      } catch {
+        return offlineUser(token);
+      }
+    }
+
+    // Un 401 sopravvissuto al refresh significa credenziali davvero non più
+    // valide: lì `null` è corretto e il login ci sta. Un 5xx invece è un
+    // problema del server, non della sessione.
+    if (res.status >= 500) return offlineUser(token);
 
     if (!res.ok) return null;
 

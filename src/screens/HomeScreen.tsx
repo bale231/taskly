@@ -306,8 +306,13 @@ export default function HomeScreen({ navigation }: Props) {
           return;
         }
 
+        // `resUser.username` manca solo nel profilo di ripiego restituito
+        // offline senza cache: trattarlo come un account diverso
+        // azzererebbe le liste proprio quando non si possono ricaricare.
         const isDifferentUser =
-          loadedUsernameRef.current !== null && loadedUsernameRef.current !== resUser.username;
+          !!resUser.username &&
+          loadedUsernameRef.current !== null &&
+          loadedUsernameRef.current !== resUser.username;
         if (isDifferentUser) {
           // Cambio account rilevato: azzera tutto lo state prima di
           // ricaricare, altrimenti per un istante si vedrebbero ancora le
@@ -317,7 +322,7 @@ export default function HomeScreen({ navigation }: Props) {
           setSelectedCategory(null);
         }
         const isFirstLoadThisMount = loadedUsernameRef.current === null;
-        loadedUsernameRef.current = resUser.username;
+        if (resUser.username) loadedUsernameRef.current = resUser.username;
         setUser(resUser);
 
         // Cache locale mostrata subito, prima di qualunque fetch di rete:
