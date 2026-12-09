@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import Animated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, withSpring, withTiming } from "react-native-reanimated";
 
 interface DraggableTodoRowProps {
   children: ReactNode;
@@ -16,11 +16,13 @@ interface DraggableTodoRowProps {
  * l'area a sinistra con lo swipe-back nativo di iOS.
  */
 export default function DraggableTodoRow({ children, isActive }: DraggableTodoRowProps) {
+  // Solo scala e ombra, MAI l'opacità: la riga è di Liquid Glass e un antenato
+  // con opacità animata (anche a 1) ne spegne l'effetto.
   const animatedStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(isActive ? 0.9 : 1, { duration: 120 }),
-    shadowOpacity: withTiming(isActive ? 0.2 : 0, { duration: 120 }),
+    transform: [{ scale: withSpring(isActive ? 1.03 : 1, { damping: 16, stiffness: 240 }) }],
+    shadowOpacity: withTiming(isActive ? 0.25 : 0, { duration: 120 }),
     elevation: isActive ? 6 : 0,
   }));
 
-  return <Animated.View style={animatedStyle}>{children}</Animated.View>;
+  return <Animated.View style={[{ shadowColor: "#000", shadowRadius: 14, shadowOffset: { width: 0, height: 8 } }, animatedStyle]}>{children}</Animated.View>;
 }

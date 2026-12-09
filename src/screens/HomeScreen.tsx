@@ -1,200 +1,149 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useFocusEffect } from "@react-navigation/native";
-import { BottomSheetModal, BottomSheetScrollView } from "@gorhom/bottom-sheet";
-import {
-  Archive,
-  ArchiveRestore,
-  Pencil,
-  Plus,
-  Search,
-  Share2,
-  Trash,
-  UserCheck,
-  UserPlus,
-  Users,
-  X,
-} from "lucide-react-native";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Dimensions,
   Image,
   Keyboard,
-  Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
-  StyleSheet,
   Text,
-  TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
-import Animated, {
-  FadeIn,
-  FadeInDown,
-  FadeOut,
-  FadeOutUp,
-  useAnimatedScrollHandler,
-  useSharedValue,
-  ZoomIn,
-  ZoomOut,
-} from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Animated, { FadeIn } from "react-native-reanimated";
 import {
-  archiveList,
-  createCategory,
-  createList,
-  deleteList,
-  editCategory,
-  editList,
+  deleteCategory,
   fetchAllCategories,
   fetchAllLists,
   fetchCategorySortAlpha,
   fetchListsSortOrder,
   getSelectedCategory,
   saveSelectedCategory,
-  unarchiveList,
+  updateCategorySortAlpha,
   updateListsSortOrder,
 } from "../api/todos";
-import { getCurrentUserJWT, logout } from "../api/auth";
-import AnimatedPressable from "../components/AnimatedPressable";
-import BottomNav from "../components/BottomNav";
-import BubbleModal from "../components/BubbleModal";
-import GlassSurface from "../components/GlassSurface";
-import { GlassBottomSheetBackdrop, GlassBottomSheetBackground } from "../components/GlassBottomSheet";
-import HighlightText from "../components/HighlightText";
-import ListCardSkeleton from "../components/ListCardSkeleton";
-import Navbar, { NAVBAR_BASE_HEIGHT } from "../components/Navbar";
+import { getCurrentUserJWT } from "../api/auth";
+import { CategoryFormSheet, ListFormSheet } from "../components/FormSheets";
+import ListPreview from "../components/ListPreview";
+import ListTile from "../components/ListTile";
+import GlassPill from "../components/GlassPill";
+import { EmptyNote } from "../components/PersonRow";
+import PaperBackdrop from "../components/PaperBackdrop";
 import ParticleBurst, { type ParticleBurstRef } from "../components/ParticleBurst";
 import ShareListModal from "../components/ShareListModal";
-import SupportWidget from "../components/SupportWidget";
-import SwipeableRow from "../components/SwipeableRow";
-import TourTargetView from "../components/TourTargetView";
-import WiggleView from "../components/WiggleView";
+import Skeleton from "../components/Skeleton";
 import { useAlert } from "../context/AlertContext";
+import { useNotifications } from "../context/NotificationContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTour } from "../context/TourContext";
+import { FONT, LOGO, listPalette } from "../design/tokens";
 import { useTourTarget } from "../hooks/useTourTarget";
+import TourTargetView from "../components/TourTargetView";
+import { onUi } from "../services/uiBus";
+import { navigationRef } from "../navigation/navigationRef";
 import type { RootStackParamList } from "../navigation/types";
+import { confirmDestructive } from "../services/confirm";
 import { playCreateFeedback, playDeleteFeedback } from "../services/feedback";
 import { syncSiriLists } from "../services/siriSync";
+import { openSupport } from "../services/supportBus";
 import {
+  getAnyAppCache,
+  getCachedUsername,
   getHomeCache,
+  getHomePrefs,
+  getListTodosCache,
   getLastListsCount,
   setHomeCache,
+  onListTodosChanged,
+  setHomePrefs,
   setLastListsCount,
+  setListTodosCache,
+  updateListTodosCacheTodos,
 } from "../services/storage";
+import {
+  applyPendingToHome,
+  enqueueArchiveList,
+  enqueueCreateCategory,
+  enqueueCreateList,
+  enqueueDeleteList,
+  enqueueEditCategory,
+  enqueueEditList,
+  enqueueToggleTodo,
+  fetchSettled,
+  nextTempId,
+  onTempIdResolved,
+  processQueue,
+} from "../services/syncQueue";
 import { withNetworkPriority } from "../services/prefetch";
 import type { Category, ListSortOption, TodoList } from "../types/todo";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Home">;
 
-/** Sfondo della card in base al colore lista, sostituisce colorClasses della webapp. */
-const CARD_BG: Record<string, string> = {
-  blue: "bg-blue-500/10",
-  green: "bg-green-500/10",
-  yellow: "bg-yellow-500/10",
-  red: "bg-red-500/10",
-  purple: "bg-purple-500/10",
-};
-
-/** Stessa mappatura di CARD_BG, in hex: serve alla barretta colorata accanto
- * al testo (non può leggere una className Tailwind per il backgroundColor). */
-const CARD_ACCENT_HEX: Record<string, string> = {
-  blue: "#3B82F6",
-  green: "#22C55E",
-  yellow: "#EAB308",
-  red: "#EF4444",
-  purple: "#A855F7",
-};
-
-/**
- * Avvolge la lista di card con un fade in (Reanimated), tranne mentre la
- * ricerca è attiva: un Animated.View con key stabile aggiornato ad ogni
- * tasto premuto poteva disallineare temporaneamente cosa si vede da cosa
- * React ha già aggiornato (la lista filtrata sembrava non aggiornarsi
- * cancellando una lettera). Un View semplice durante la ricerca non ha
- * questo problema, a costo di perdere il fade in quel caso.
- *
- * Niente `exiting`: con una key che cambia (serve per far ripartire il
- * fade-in al cambio Attive/Archivio), il vecchio contenuto in uscita
- * restava sovrapposto al nuovo in entrata per la durata dell'animazione,
- * mostrando per un istante i pulsanti/icone del set sbagliato (es. il tasto
- * "Disarchivia" delle liste archiviate sopra quello "Archivia" delle
- * attive). Il vecchio ora sparisce subito, il nuovo continua a fare fade-in.
- */
-function ListsContainer({
-  searchActive,
-  showArchived,
-  children,
-}: {
-  searchActive: boolean;
-  showArchived: boolean;
-  children: ReactNode;
-}) {
-  if (searchActive) return <View>{children}</View>;
-  return (
-    <Animated.View key={`lists-${showArchived}`} entering={FadeIn.duration(220)}>
-      {children}
-    </Animated.View>
-  );
-}
-
-export default function HomeScreen({ navigation }: Props) {
+export default function HomeScreen({ navigation, route }: Props) {
+  // La stessa schermata serve le schede Liste (attive) e Archivio.
+  const showArchived = (route.params as { archived?: boolean } | undefined)?.archived === true;
   const { theme } = useTheme();
-  const isDark = theme === "dark";
-  const insets = useSafeAreaInsets();
-  const categoryPickerRef = useRef<BottomSheetModal>(null);
-  const scrollViewRef = useRef<Animated.ScrollView>(null);
+  const { tokens: t } = useTheme();
+  const { width: screenWidth } = useWindowDimensions();
   const particleBurstRef = useRef<ParticleBurstRef>(null);
-  const scrollY = useSharedValue(0);
-  const onScroll = useAnimatedScrollHandler((event) => {
-    scrollY.value = event.contentOffset.y;
+  const { unreadCount, showPopup, setShowPopup } = useNotifications();
+
+  // Snapshot dell'ultimo stato salvato, letto UNA volta in modo sincrono
+  // prima del primo render: liste, categorie, categoria selezionata,
+  // ordinamenti e profilo sono già al loro posto al primo frame. La rete
+  // non serve a mostrare la Home, solo ad aggiornarla in silenzio.
+  const [snapshot] = useState(() => {
+    const username = getCachedUsername();
+    const cachedLists = username ? getHomeCache<TodoList[]>("lists", username) : null;
+    const cachedCategories = username ? getHomeCache<Category[]>("categories", username) : null;
+    const prefs = getHomePrefs();
+    return {
+      username,
+      lists: cachedLists,
+      categories: cachedCategories ?? [],
+      prefs,
+      profile: username ? getAnyAppCache<{ id: number }>("profile") : null,
+    };
   });
 
-  const [user, setUser] = useState<{ id: number } | null>(null);
-  const [lists, setLists] = useState<TodoList[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<Category | null>(null);
-  const [sortOption, setSortOption] = useState<ListSortOption>("created");
-  const [categorySortAlpha, setCategorySortAlpha] = useState(false);
+  const [user, setUser] = useState<{ id: number } | null>(snapshot.profile);
+  const [lists, setLists] = useState<TodoList[]>(snapshot.lists ?? []);
+  const [categories, setCategories] = useState<Category[]>(snapshot.categories);
+  const [selectedCategory, setSelectedCategory] = useState<Category | null>(() => {
+    const id = snapshot.prefs?.selectedCategoryId;
+    if (id === null || id === undefined) return null;
+    return snapshot.categories.find((c) => c.id === id) ?? null;
+  });
+  const [sortOption, setSortOption] = useState<ListSortOption>(snapshot.prefs?.listSort ?? "created");
+  const [categorySortAlpha, setCategorySortAlpha] = useState(snapshot.prefs?.categorySortAlpha ?? false);
 
+  // Copie sempre aggiornate dello stato, leggibili dalle callback memoizzate
+  // (fetchLists/fetchCategories) senza doverle rigenerare a ogni modifica.
+  const categoriesRef = useRef(categories);
+  categoriesRef.current = categories;
+  const listsRef = useRef(lists);
+  listsRef.current = lists;
+
+  // Modalità selezione (ex "modifica"): tocchi sulle card = spunte, le azioni
+  // (modifica, archivia, condividi, elimina) agiscono sulle card scelte.
   const [editMode, setEditMode] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const searchInputRef = useRef<TextInput>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
-  // `autoFocus` non è affidabile quando il campo compare dentro una View
-  // che sta animando l'ingresso (`entering`): il focus va chiesto a mano
-  // dopo il mount, altrimenti la tastiera non si apre.
-  useEffect(() => {
-    if (searchOpen) {
-      const timer = setTimeout(() => searchInputRef.current?.focus(), 50);
-      return () => clearTimeout(timer);
-    }
-  }, [searchOpen]);
-
-  // Col back gesture/hardware, se la ricerca è aperta va chiusa prima
-  // (tastiera compresa) invece di uscire subito dalla schermata.
-  useEffect(() => {
-    const unsubscribe = navigation.addListener("beforeRemove", (e) => {
-      if (!searchOpen) return;
-      e.preventDefault();
-      Keyboard.dismiss();
-      setSearchOpen(false);
-      setSearchQuery("");
-    });
-    return unsubscribe;
-  }, [navigation, searchOpen]);
-
-  const [isLoadingLists, setIsLoadingLists] = useState(true);
+  // Lo scheletro serve solo al primissimo avvio dopo il login, quando non c'è
+  // ancora nessuna cache: da lì in poi la Home è subito piena.
+  const [isLoadingLists, setIsLoadingLists] = useState(snapshot.lists === null);
   // Quante ListCardSkeleton mostrare mentre isLoadingLists è true: il numero
   // di liste dell'ultimo caricamento riuscito (persistito), così lo skeleton
   // non è mai un numero a caso di placeholder scollegato dal contenuto reale.
-  const [skeletonCount, setSkeletonCount] = useState(3);
+  const [skeletonCount, setSkeletonCount] = useState(() => getLastListsCount() ?? 3);
   const { showAlert } = useAlert();
-  const { startTour, nextStep, rehydrated: toursRehydrated } = useTour();
+  const { startTour, rehydrated: toursRehydrated } = useTour();
   const categoryPickerTarget = useTourTarget("category-picker-button");
 
   // Tour di benvenuto al primo focus utile: aspetta che TourProvider abbia
@@ -223,8 +172,27 @@ export default function HomeScreen({ navigation }: Props) {
   const [editCatId, setEditCatId] = useState<number | null>(null);
   const [catName, setCatName] = useState("");
 
-  const [showDeleteConfirmId, setShowDeleteConfirmId] = useState<number | null>(null);
   const [shareListTarget, setShareListTarget] = useState<TodoList | null>(null);
+  // Anteprima con azioni (pressione lunga su una card).
+  const [previewListId, setPreviewListId] = useState<number | null>(null);
+  // "+ Nuova" categoria dal form lista: dopo averla creata (o annullata) si
+  // torna al form lista senza perdere quel che era stato scritto.
+  const catFromFormRef = useRef(false);
+
+  // Il tour (montato fuori dalle schermate) chiede di aprire il form "nuova
+  // lista" con il pulsante finale "Crea la prima lista".
+  useEffect(
+    () =>
+      onUi((event) => {
+        if (event !== "newList" || showArchived) return;
+        setEditListId(null);
+        setNewListName("");
+        setNewListColor("blue");
+        setNewListCategory(null);
+        setShowForm(true);
+      }),
+    [showArchived]
+  );
 
   // `silent`: quando la cache locale ha già mostrato qualcosa, la fetch di
   // aggiornamento gira dietro le quinte senza far ricomparire lo skeleton —
@@ -233,8 +201,11 @@ export default function HomeScreen({ navigation }: Props) {
     async (silent = false, username?: string) => {
       if (!silent) setIsLoadingLists(true);
       try {
-        const data = await fetchAllLists();
-        if (Array.isArray(data)) {
+        const fetched = await fetchSettled(() => fetchAllLists());
+        if (Array.isArray(fetched)) {
+          // Riapplica ciò che l'utente ha fatto ma il server non conosce
+          // ancora (liste create/eliminate/modificate in coda).
+          const data = applyPendingToHome(fetched, categoriesRef.current).lists;
           setLists(data);
           // Anche 0 va persistito: altrimenti un utente senza liste continua a
           // vedere lo skeleton count di default (3) a ogni apertura, invece
@@ -262,28 +233,21 @@ export default function HomeScreen({ navigation }: Props) {
   const fetchCategories = useCallback(
     async (silent = false, username?: string) => {
       try {
-        const data = await fetchAllCategories();
-        if (Array.isArray(data)) {
+        const fetched = await fetchSettled(() => fetchAllCategories());
+        if (Array.isArray(fetched)) {
+          const data = applyPendingToHome([], fetched).categories;
           setCategories(data);
           if (username) setHomeCache("categories", data, username);
         }
-        return Array.isArray(data) ? data : [];
+        return Array.isArray(fetched) ? applyPendingToHome([], fetched).categories : null;
       } catch (err) {
         console.error("Errore caricamento categorie:", err);
         if (!silent) showAlert("error", "Impossibile caricare le categorie.");
-        return [];
+        return null;
       }
     },
     [showAlert]
   );
-
-  useEffect(() => {
-    getLastListsCount().then((n) => {
-      // `n` può essere 0 (utente senza liste): va rispettato comunque,
-      // altrimenti `if (n)` lo scarta come falsy e resta il default (3).
-      if (n !== null) setSkeletonCount(n);
-    });
-  }, []);
 
   // Id dell'utente i cui dati sono attualmente in memoria: React Navigation
   // può riusare la stessa istanza di HomeScreen dopo un logout/login con un
@@ -292,7 +256,7 @@ export default function HomeScreen({ navigation }: Props) {
   // account visibili finché qualcosa non forza un refetch. `useFocusEffect`
   // gira anche in quel caso (a ogni volta che la Home riceve focus), a
   // differenza di un useEffect puro che gira solo al mount del componente.
-  const loadedUsernameRef = useRef<string | null>(null);
+  const loadedUsernameRef = useRef<string | null>(snapshot.username);
 
   useFocusEffect(
     useCallback(() => {
@@ -302,7 +266,7 @@ export default function HomeScreen({ navigation }: Props) {
           // reset, non replace: azzera l'intero stack, non solo la route in
           // cima — altrimenti lo swipe-back nativo poteva riesumare questa
           // stessa Home (con dati della sessione appena scaduta/invalidata).
-          navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+          navigationRef.reset({ index: 0, routes: [{ name: "Login" }] });
           return;
         }
 
@@ -325,6 +289,16 @@ export default function HomeScreen({ navigation }: Props) {
         if (resUser.username) loadedUsernameRef.current = resUser.username;
         setUser(resUser);
 
+        // Le schede Liste e Archivio sono due istanze separate che
+        // condividono la cache su disco: a ogni focus si riparte da lì, così
+        // una modifica fatta nell'altra (anche offline) si vede subito.
+        if (!isFirstLoadThisMount && !isDifferentUser && loadedUsernameRef.current) {
+          const cl = getHomeCache<TodoList[]>("lists", loadedUsernameRef.current);
+          const cc = getHomeCache<Category[]>("categories", loadedUsernameRef.current);
+          if (cc) setCategories(applyPendingToHome([], cc).categories);
+          if (cl) setLists(applyPendingToHome(cl, cc ?? categoriesRef.current).lists);
+        }
+
         // Cache locale mostrata subito, prima di qualunque fetch di rete:
         // solo al primissimo focus di questo mount viene riletta da disco
         // (i focus successivi hanno già lo state in memoria). In entrambi i
@@ -332,28 +306,25 @@ export default function HomeScreen({ navigation }: Props) {
         // precedente), la fetch di refresh che segue deve restare silenziosa
         // — altrimenti ogni volta che si torna in Home ricompare lo
         // skeleton anche se le liste sono già visibili a schermo.
-        let hadCache = !isFirstLoadThisMount && !isDifferentUser;
-        if (isFirstLoadThisMount) {
-          const [cachedLists, cachedCategories] = await Promise.all([
-            getHomeCache<TodoList[]>("lists", resUser.username),
-            getHomeCache<Category[]>("categories", resUser.username),
-          ]);
-          if (cachedLists) {
-            setLists(cachedLists);
-            setIsLoadingLists(false);
-            hadCache = true;
-          }
-          if (cachedCategories) setCategories(cachedCategories);
-        }
-
+        // La cache è già nello stato iniziale (vedi `snapshot`): la fetch di
+        // aggiornamento è silenziosa se c'è qualcosa da mostrare.
+        const hadCache = !isDifferentUser && (snapshot.lists !== null || !isFirstLoadThisMount);
         try {
           // Priorità sul prefetch in background (backend a worker singolo):
           // queste sono richieste che l'utente sta aspettando a vista.
           const [order, alpha] = await withNetworkPriority(() =>
             Promise.all([fetchListsSortOrder(), fetchCategorySortAlpha()])
           );
-          setSortOption(order);
-          setCategorySortAlpha(alpha);
+          // null = risposta non valida/offline: si tiene il valore già in uso
+          // (e salvato) invece di sovrascriverlo con un default.
+          if (order !== null) {
+            setSortOption(order);
+            setHomePrefs({ listSort: order });
+          }
+          if (alpha !== null) {
+            setCategorySortAlpha(alpha);
+            setHomePrefs({ categorySortAlpha: alpha });
+          }
         } catch (err) {
           console.error("Impossibile caricare preferenze:", err);
         }
@@ -367,11 +338,20 @@ export default function HomeScreen({ navigation }: Props) {
 
         try {
           const result = await getSelectedCategory();
-          if (result && result.selected_category !== null && result.selected_category !== undefined) {
-            const cat = categoriesData.find((c) => c.id === result.selected_category);
-            setSelectedCategory(cat ?? null);
-          } else if (isDifferentUser) {
-            setSelectedCategory(null);
+          // Si tocca la selezione solo con risposte valide: se la rete manca
+          // o le categorie non si sono caricate, resta quella ripristinata
+          // dal disco (altrimenti si perdeva a ogni riapertura offline).
+          const hasSelectionField =
+            !!result && Object.prototype.hasOwnProperty.call(result, "selected_category");
+          if (hasSelectionField && categoriesData) {
+            if (result.selected_category !== null && result.selected_category !== undefined) {
+              const cat = categoriesData.find((c) => c.id === result.selected_category);
+              setSelectedCategory(cat ?? null);
+              setHomePrefs({ selectedCategoryId: cat ? cat.id : null });
+            } else {
+              setSelectedCategory(null);
+              setHomePrefs({ selectedCategoryId: null });
+            }
           }
         } catch (err) {
           console.warn("Impossibile caricare la categoria selezionata:", err);
@@ -385,6 +365,7 @@ export default function HomeScreen({ navigation }: Props) {
 
   const handleSortChange = async (newOpt: ListSortOption) => {
     setSortOption(newOpt);
+    setHomePrefs({ listSort: newOpt });
     const messages: Record<ListSortOption, string> = {
       created: "Ordinamento: Più recente",
       alphabetical: "Ordinamento: Alfabetico",
@@ -394,70 +375,128 @@ export default function HomeScreen({ navigation }: Props) {
     updateListsSortOrder(newOpt);
   };
 
+  /** Salva su disco lo stato locale subito dopo una modifica: se l'app viene
+   * chiusa prima della prossima fetch, alla riapertura si vede già il
+   * risultato (le operazioni non sincronizzate restano nella coda). */
+  const persistHome = (nextLists: TodoList[] | null, nextCategories: Category[] | null) => {
+    const username = loadedUsernameRef.current ?? snapshot.username;
+    if (!username) return;
+    if (nextLists) setHomeCache("lists", nextLists, username);
+    if (nextCategories) setHomeCache("categories", nextCategories, username);
+  };
+
+  // Le card mostrano quante ToDo ci sono da fare/completate: quando una lista
+  // cambia le proprie ToDo in locale (aggiunta, spunta, eliminazione — anche
+  // offline) il riepilogo si aggiorna subito, senza aspettare il server.
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const unsubscribe = onListTodosChanged((changedListId, todos) => {
+      const summary = (todos as Array<{ id: number; title?: string; completed: boolean }>).map((t) => ({
+        id: t.id,
+        title: t.title,
+        completed: t.completed,
+      }));
+      setLists((prev) => {
+        if (!prev.some((l) => l.id === changedListId)) return prev;
+        return prev.map((l) => (l.id === changedListId ? { ...l, todos: summary } : l));
+      });
+      // Scrittura su disco ritardata: le spunte ravvicinate non devono
+      // riserializzare l'intera cache delle liste a ogni tap.
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = setTimeout(() => {
+        persistTimerRef.current = null;
+        const username = loadedUsernameRef.current ?? snapshot.username;
+        if (username) setHomeCache("lists", listsRef.current, username);
+      }, 600);
+    });
+    return () => {
+      unsubscribe();
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Quando il server conferma una creazione, l'ID temporaneo diventa quello
+  // reale — nello stato della Home, nella categoria selezionata e nella cache.
+  useEffect(() => {
+    return onTempIdResolved((tempId, realId) => {
+      const swapList = (l: TodoList): TodoList => (l.id === tempId ? { ...l, id: realId } : l);
+      const swapCategory = (c: Category | null | undefined): Category | null | undefined =>
+        c && c.id === tempId ? { ...c, id: realId } : c;
+      const nextLists = listsRef.current.map((l) => ({ ...swapList(l), category: swapCategory(l.category) }));
+      const nextCategories = categoriesRef.current.map((c) => swapCategory(c) as Category);
+      setLists(nextLists);
+      setCategories(nextCategories);
+      setSelectedCategory((prev) => (prev && prev.id === tempId ? { ...prev, id: realId } : prev));
+      persistHome(nextLists, nextCategories);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleCreateOrEditList = async () => {
     if (!newListName.trim()) {
       showAlert("warning", "Inserisci un nome per la lista");
       return;
     }
 
-    try {
-      if (editListId !== null) {
-        setLists((prev) =>
-          prev.map((list) =>
-            list.id === editListId
-              ? {
-                  ...list,
-                  name: newListName,
-                  color: newListColor,
-                  category: newListCategory
-                    ? categories.find((c) => c.id === newListCategory) || null
-                    : null,
-                }
-              : list
-          )
-        );
-        showAlert("success", "Lista modificata con successo!");
-        await editList(editListId, newListName, newListColor, newListCategory);
-      } else {
-        const created = await createList(newListName, newListColor, newListCategory);
-        if (created?.id) {
-          // Come nel ramo di modifica sopra: il backend restituisce
-          // `category` come solo ID (o comunque non affidabile), non come
-          // oggetto con `.id`/`.name` — senza questa sostituzione il filtro
-          // per categoria (categoryFilteredLists, confronta
-          // `l.category?.id`) non trovava match e la lista appena creata
-          // spariva dalla vista finché non si cambiava categoria e si
-          // tornava indietro (il refetch successivo la sistemava).
-          //
-          // `todos: created.todos ?? []`: la risposta di creazione non porta
-          // sempre l'array todos (una lista appena creata non ne ha) — senza
-          // questa guardia, ogni `.filter`/`.length` su `list.todos` sparso
-          // nella UI (conteggio pending/completate, ordinamento) crashava
-          // l'app al primo render della nuova lista.
-          const newList: TodoList = {
-            ...(created as TodoList),
-            todos: (created as TodoList).todos ?? [],
-            category: newListCategory ? categories.find((c) => c.id === newListCategory) || null : null,
-          };
-          setLists((prev) => [...prev, newList]);
-          showAlert("success", "Lista creata con successo!");
-          playCreateFeedback();
-          const { width, height } = Dimensions.get("window");
-          particleBurstRef.current?.trigger(width / 2, height / 2, "#3B82F6");
-          // Guida contestuale: parte solo alla prima lista mai creata (il
-          // context la ignora silenziosamente se già completata/saltata).
-          // Il ritardo lascia che il modale di creazione si chiuda e la
-          // nuova card compaia prima di evidenziarla.
-          setTimeout(() => startTour("listCard"), 500);
-        } else {
-          showAlert("error", "Impossibile creare la lista. Riprova.");
-          return;
-        }
-      }
-    } catch (err) {
-      console.error("Errore nel salvataggio della lista:", err);
-      showAlert("error", "Errore di connessione. Riprova più tardi.");
-      return;
+    const category = newListCategory ? categories.find((c) => c.id === newListCategory) || null : null;
+
+    if (editListId !== null) {
+      const nextLists = lists.map((list) =>
+        list.id === editListId
+          ? { ...list, name: newListName, color: newListColor, category }
+          : list
+      );
+      setLists(nextLists);
+      persistHome(nextLists, null);
+      showAlert("success", "Lista modificata con successo!");
+      enqueueEditList({
+        listId: editListId,
+        name: newListName,
+        color: newListColor,
+        categoryId: newListCategory,
+      }).then(processQueue);
+    } else {
+      // La lista compare SUBITO con un ID temporaneo: il server la crea in
+      // background e l'ID reale la sostituisce appena risponde (vedi
+      // onTempIdResolved sopra). Niente attesa, niente errore se si è
+      // offline: la creazione resta in coda.
+      const tempId = await nextTempId();
+      const newList: TodoList = {
+        id: tempId,
+        name: newListName,
+        color: newListColor,
+        created_at: new Date().toISOString(),
+        // `todos: []`: ogni `.filter`/`.length` su `list.todos` sparso nella
+        // UI (conteggi, ordinamento) richiede che l'array esista sempre.
+        todos: [],
+        category,
+        is_owner: true,
+        is_archived: false,
+        can_edit: true,
+      };
+      const nextLists = [...lists, newList];
+      setLists(nextLists);
+      persistHome(nextLists, null);
+      // Dettaglio già apribile subito, anche prima della conferma del server.
+      setListTodosCache(tempId, {
+        name: newListName,
+        color: newListColor,
+        is_owner: true,
+        todos: [],
+      });
+      enqueueCreateList({
+        tempId,
+        name: newListName,
+        color: newListColor,
+        categoryId: newListCategory,
+        createdAt: newList.created_at,
+      }).then(processQueue);
+
+      showAlert("success", "Lista creata con successo!");
+      playCreateFeedback();
+      const { width, height } = Dimensions.get("window");
+      particleBurstRef.current?.trigger(width / 2, height / 2, "#3B82F6");
     }
 
     setShowForm(false);
@@ -476,33 +515,45 @@ export default function HomeScreen({ navigation }: Props) {
   };
 
   const handleDeleteList = async (id: number) => {
-    setLists((prev) => prev.filter((list) => list.id !== id));
+    const nextLists = lists.filter((list) => list.id !== id);
+    setLists(nextLists);
+    persistHome(nextLists, null);
     showAlert("success", "Lista eliminata");
     playDeleteFeedback();
     const { width, height } = Dimensions.get("window");
     particleBurstRef.current?.trigger(width / 2, height / 2, "#DC2626");
-    try {
-      await deleteList(id);
-    } catch (err) {
-      console.error("Errore nell'eliminazione della lista:", err);
-      showAlert("error", "Errore nell'eliminazione. Riprova più tardi.");
+    enqueueDeleteList(id).then(processQueue);
+  };
+
+  /** Spunta/riapre una ToDo dall'anteprima della lista: stesso percorso
+   * local-first del dettaglio (stato + cache + coda di sincronizzazione). */
+  const handleToggleTodoFromPreview = (list: TodoList, todoId: number) => {
+    const current = listsRef.current.find((l) => l.id === list.id);
+    if (!current) return;
+    const toggled = current.todos.map((x) => (x.id === todoId ? { ...x, completed: !x.completed } : x));
+    const nextLists = listsRef.current.map((l) => (l.id === list.id ? { ...l, todos: toggled } : l));
+    setLists(nextLists);
+    persistHome(nextLists, null);
+    // Se il dettaglio della lista è in cache lo si tiene allineato (e la sua
+    // scrittura notifica già il riepilogo della card).
+    const cached = getListTodosCache<{ todos?: Array<{ id: number; completed: boolean }> }>(list.id);
+    if (cached?.todos) {
+      updateListTodosCacheTodos(
+        list.id,
+        cached.todos.map((x) => (x.id === todoId ? { ...x, completed: !x.completed } : x))
+      );
     }
+    enqueueToggleTodo(todoId).then(processQueue);
   };
 
   const handleArchiveList = async (id: number, isCurrentlyArchived: boolean) => {
-    setLists((prev) =>
-      prev.map((list) =>
-        list.id === id ? { ...list, is_archived: !isCurrentlyArchived } : list
-      )
+    const nextLists = lists.map((list) =>
+      list.id === id ? { ...list, is_archived: !isCurrentlyArchived } : list
     );
+    setLists(nextLists);
+    persistHome(nextLists, null);
     showAlert("success", isCurrentlyArchived ? "Lista ripristinata" : "Lista archiviata");
-    try {
-      if (isCurrentlyArchived) await unarchiveList(id);
-      else await archiveList(id);
-    } catch (err) {
-      console.error("Errore nell'archiviazione della lista:", err);
-      showAlert("error", "Errore di connessione. Riprova più tardi.");
-    }
+    enqueueArchiveList(id, !isCurrentlyArchived).then(processQueue);
   };
 
   const handleCreateOrEditCat = async () => {
@@ -511,50 +562,60 @@ export default function HomeScreen({ navigation }: Props) {
       return;
     }
 
-    try {
-      if (editCatId) {
-        setCategories((prev) =>
-          prev.map((cat) => (cat.id === editCatId ? { ...cat, name: catName } : cat))
-        );
-        showAlert("success", "Categoria modificata!");
-        await editCategory(editCatId, catName);
-      } else {
-        const created = await createCategory(catName);
-        if (created?.id) {
-          setCategories((prev) => [...prev, created as Category]);
-          showAlert("success", "Categoria creata!");
-          setTimeout(() => startTour("categories"), 500);
-        } else {
-          showAlert("error", "Impossibile creare la categoria. Riprova.");
-          return;
-        }
-      }
-    } catch (err) {
-      console.error("Errore nel salvataggio della categoria:", err);
-      showAlert("error", "Errore di connessione. Riprova più tardi.");
-      return;
+    if (editCatId) {
+      const nextCategories = categories.map((cat) => (cat.id === editCatId ? { ...cat, name: catName } : cat));
+      setCategories(nextCategories);
+      persistHome(null, nextCategories);
+      showAlert("success", "Categoria modificata!");
+      enqueueEditCategory(editCatId, catName).then(processQueue);
+    } else {
+      const tempId = await nextTempId();
+      const created: Category = { id: tempId, name: catName, is_owner: true };
+      const nextCategories = [...categories, created];
+      setCategories(nextCategories);
+      persistHome(null, nextCategories);
+      showAlert("success", "Categoria creata!");
+      enqueueCreateCategory({ tempId, name: catName }).then(processQueue);
+      if (catFromFormRef.current) setNewListCategory(tempId);
+      else setTimeout(() => startTour("categories"), 500);
     }
 
     setShowCatForm(false);
     setEditCatId(null);
     setCatName("");
+    if (catFromFormRef.current) {
+      catFromFormRef.current = false;
+      setTimeout(() => setShowForm(true), 280);
+    }
+  };
+
+  const cancelCatForm = () => {
+    setShowCatForm(false);
+    setEditCatId(null);
+    setCatName("");
+    if (catFromFormRef.current) {
+      catFromFormRef.current = false;
+      setTimeout(() => setShowForm(true), 280);
+    }
+  };
+
+  const cancelListForm = () => {
+    setShowForm(false);
+    setEditListId(null);
   };
 
   const handleSelectCategory = async (cat: Category | null) => {
     setSelectedCategory(cat);
-    categoryPickerRef.current?.dismiss();
-    try {
-      await saveSelectedCategory(cat ? cat.id : null);
-    } catch (err) {
-      console.error("Errore salvataggio categoria selezionata:", err);
+    setHomePrefs({ selectedCategoryId: cat ? cat.id : null });
+    // Il filtro si applica subito; il salvataggio sul server va in
+    // background (una categoria ancora temporanea non si salva: lo farà la
+    // prossima selezione, a creazione confermata).
+    if (!cat || cat.id > 0) {
+      saveSelectedCategory(cat ? cat.id : null).catch((err) => {
+        console.error("Errore salvataggio categoria selezionata:", err);
+      });
     }
     showAlert("success", cat ? `Filtro: ${cat.name}` : "Filtro: Tutte le categorie");
-  };
-
-  const handleLogout = async () => {
-    await logout();
-    // reset, non replace: vedi commento sopra sul caricamento utente.
-    navigation.reset({ index: 0, routes: [{ name: "Login" }] });
   };
 
   // --- Filtri e ordinamento ---
@@ -577,8 +638,6 @@ export default function HomeScreen({ navigation }: Props) {
     showArchived ? l.is_archived : !l.is_archived
   );
 
-  const archivedCount = categoryFilteredLists.filter((l) => l.is_archived).length;
-
   const sortedLists = useMemo(() => {
     return [...filteredLists].sort((a, b) => {
       if (sortOption === "alphabetical") return a.name.localeCompare(b.name);
@@ -590,6 +649,11 @@ export default function HomeScreen({ navigation }: Props) {
       return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
     });
   }, [filteredLists, sortOption]);
+
+  const sortedCategories = useMemo(
+    () => (categorySortAlpha ? [...categories].sort((a, b) => a.name.localeCompare(b.name)) : categories),
+    [categories, categorySortAlpha]
+  );
 
   const groupedLists = useMemo(() => {
     const groups: { categoryName: string; lists: TodoList[] }[] = [];
@@ -619,214 +683,445 @@ export default function HomeScreen({ navigation }: Props) {
     return groups;
   }, [sortedLists, categories, selectedCategory, categorySortAlpha]);
 
-  if (!user) {
+  const pendingTotal = useMemo(
+    () => lists.filter((l) => !l.is_archived).reduce((n, l) => n + l.todos.filter((x) => !x.completed).length, 0),
+    [lists]
+  );
+  const archivedTotal = useMemo(() => lists.filter((l) => l.is_archived).length, [lists]);
+
+  // --- Selezione multipla ---
+  const selectedLists = useMemo(() => lists.filter((l) => selectedIds.includes(l.id)), [lists, selectedIds]);
+  const allOwned = selectedLists.length > 0 && selectedLists.every((l) => l.is_owner !== false);
+
+  const exitEditMode = useCallback(() => {
+    setEditMode(false);
+    setSelectedIds([]);
+    showAlert("success", "Selezione terminata");
+  }, [showAlert]);
+
+  const enterEditMode = useCallback(
+    (firstId?: number) => {
+      setEditMode(true);
+      setSelectedIds(firstId !== undefined ? [firstId] : []);
+      showAlert("warning", "Seleziona le liste su cui agire");
+    },
+    [showAlert]
+  );
+
+  const toggleSelected = (id: number) =>
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const handleArchiveSelected = () => {
+    const targets = selectedLists;
+    if (targets.length === 0) return;
+    const archiving = !showArchived;
+    const ids = new Set(targets.map((l) => l.id));
+    const nextLists = listsRef.current.map((l) => (ids.has(l.id) ? { ...l, is_archived: archiving } : l));
+    setLists(nextLists);
+    persistHome(nextLists, null);
+    targets.forEach((l) => enqueueArchiveList(l.id, archiving).then(processQueue));
+    showAlert(
+      "success",
+      targets.length === 1
+        ? archiving ? "Lista archiviata" : "Lista ripristinata"
+        : archiving ? `${targets.length} liste archiviate` : `${targets.length} liste ripristinate`
+    );
+    setSelectedIds([]);
+  };
+
+  const handleDeleteSelected = async () => {
+    const targets = selectedLists;
+    if (targets.length === 0) return;
+    const ok = await confirmDestructive({
+      message:
+        targets.length > 1
+          ? `Eliminare ${targets.length} liste con tutte le loro ToDo? Non si può annullare.`
+          : `Eliminare «${targets[0].name}» e tutte le sue ToDo? Non si può annullare.`,
+      confirmLabel: targets.length > 1 ? `Elimina ${targets.length} liste` : "Elimina lista",
+      dark: t.dark,
+    });
+    if (!ok) return;
+    const ids = new Set(targets.map((l) => l.id));
+    const nextLists = listsRef.current.filter((l) => !ids.has(l.id));
+    setLists(nextLists);
+    persistHome(nextLists, null);
+    targets.forEach((l) => enqueueDeleteList(l.id).then(processQueue));
+    showAlert("success", targets.length === 1 ? "Lista eliminata" : `${targets.length} liste eliminate`);
+    playDeleteFeedback();
+    const { width, height } = Dimensions.get("window");
+    particleBurstRef.current?.trigger(width / 2, height / 2, "#DC2626");
+    setSelectedIds([]);
+  };
+
+  // --- Categorie: ordine A–Z, eliminazione ---
+  const handleToggleCategorySort = () => {
+    const next = !categorySortAlpha;
+    setCategorySortAlpha(next);
+    setHomePrefs({ categorySortAlpha: next });
+    showAlert("success", next ? "Categorie in ordine alfabetico" : "Categorie nell'ordine di creazione");
+    updateCategorySortAlpha(next).catch((err) => console.error("Errore salvataggio ordine categorie:", err));
+  };
+
+  const handleDeleteCategory = async () => {
+    const cat = selectedCategory;
+    if (!cat) return;
+    const ok = await confirmDestructive({
+      message: `Eliminare la categoria «${cat.name}»? Le sue liste restano, ma senza categoria.`,
+      confirmLabel: "Elimina categoria",
+      dark: t.dark,
+    });
+    if (!ok) return;
+    const nextCategories = categoriesRef.current.filter((c) => c.id !== cat.id);
+    // Le liste della categoria eliminata restano, ma senza categoria.
+    const nextLists = listsRef.current.map((l) => (l.category?.id === cat.id ? { ...l, category: null } : l));
+    setCategories(nextCategories);
+    setLists(nextLists);
+    setSelectedCategory(null);
+    setHomePrefs({ selectedCategoryId: null });
+    persistHome(nextLists, nextCategories);
+    showAlert("success", "Categoria eliminata");
+    if (cat.id > 0) {
+      try {
+        await deleteCategory(cat.id);
+        saveSelectedCategory(null).catch(() => {});
+      } catch (err) {
+        console.error("Errore eliminazione categoria:", err);
+        showAlert("error", "Impossibile eliminare la categoria. Controlla la connessione.");
+      }
+    }
+  };
+
+  // Pull-to-refresh: stessa sequenza del focus, ma visibile.
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const resUser = await getCurrentUserJWT();
+      const username = resUser?.username ?? loadedUsernameRef.current ?? undefined;
+      await Promise.all([fetchLists(true, username), fetchCategories(true, username)]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [fetchLists, fetchCategories]);
+
+  // --- Intestazione nativa: titolo, azioni e menu in vetro ---
+  useLayoutEffect(() => {
+    const sortLabels: Record<ListSortOption, string> = {
+      created: "Più recente",
+      alphabetical: "Alfabetico",
+      complete: "Per completezza",
+    };
+    const openNewList = () => {
+      setShowForm(true);
+      setEditListId(null);
+      setNewListName("");
+      setNewListColor("blue");
+      setNewListCategory(null);
+    };
+
+    if (editMode) {
+      const n = selectedIds.length;
+      navigation.setOptions({
+        title: n === 0 ? "Seleziona liste" : n === 1 ? "1 selezionata" : `${n} selezionate`,
+        headerSearchBarOptions: undefined,
+        unstable_headerLeftItems: () => [
+          { type: "button", label: "Tutte", onPress: () => setSelectedIds(sortedLists.map((l) => l.id)) },
+        ],
+        unstable_headerRightItems: () => [
+          {
+            type: "menu",
+            label: "Azioni",
+            icon: { type: "sfSymbol", name: "ellipsis.circle" },
+            menu: {
+              items: [
+                {
+                  type: "action",
+                  label: "Modifica",
+                  icon: { type: "sfSymbol", name: "pencil" },
+                  disabled: n !== 1,
+                  onPress: () => {
+                    const l = selectedLists[0];
+                    if (l) handleEditList(l);
+                  },
+                },
+                {
+                  type: "action",
+                  label: showArchived ? "Ripristina" : "Archivia",
+                  icon: { type: "sfSymbol", name: showArchived ? "tray.and.arrow.up" : "archivebox" },
+                  disabled: n === 0,
+                  onPress: handleArchiveSelected,
+                },
+                {
+                  type: "action",
+                  label: "Condividi",
+                  icon: { type: "sfSymbol", name: "person.2" },
+                  disabled: n !== 1 || !allOwned,
+                  onPress: () => {
+                    const l = selectedLists[0];
+                    if (l) setShareListTarget(l);
+                  },
+                },
+                {
+                  type: "action",
+                  label: n > 1 ? `Elimina (${n})` : "Elimina",
+                  icon: { type: "sfSymbol", name: "trash" },
+                  destructive: true,
+                  disabled: n === 0 || !allOwned,
+                  onPress: handleDeleteSelected,
+                },
+              ],
+            },
+          },
+          { type: "button", label: "Fine", variant: "prominent", onPress: exitEditMode },
+        ],
+      });
+      return;
+    }
+
+    navigation.setOptions({
+      title: showArchived ? "Archivio" : "Le tue liste",
+      headerSearchBarOptions: {
+        placeholder: "Cerca liste e ToDo",
+        placement: "stacked",
+        hideWhenScrolling: false,
+        autoCapitalize: "none",
+        onChangeText: (e: { nativeEvent: { text: string } }) => setSearchQuery(e.nativeEvent.text),
+        onCancelButtonPress: () => setSearchQuery(""),
+      },
+      unstable_headerLeftItems: () => [
+        {
+          type: "custom",
+          hidesSharedBackground: true,
+          element: (
+            <Image
+              source={t.dark ? LOGO.dark : LOGO.light}
+              style={{ width: 96, height: 30 }}
+              resizeMode="contain"
+              accessibilityLabel="Taskly"
+            />
+          ),
+        },
+      ],
+      unstable_headerRightItems: () => [
+        {
+          type: "button",
+          label: "Assistente",
+          icon: { type: "sfSymbol", name: "sparkles" },
+          accessibilityLabel: "Apri assistenza",
+          onPress: openSupport,
+        },
+        {
+          type: "button",
+          label: "Notifiche",
+          icon: { type: "sfSymbol", name: "bell" },
+          accessibilityLabel: "Notifiche",
+          selected: showPopup,
+          badge: unreadCount > 0 ? { value: unreadCount > 9 ? "9+" : unreadCount, style: { backgroundColor: "#E5484D" } } : undefined,
+          onPress: () => setShowPopup(!showPopup),
+        },
+        {
+          type: "menu",
+          label: "Altro",
+          icon: { type: "sfSymbol", name: "ellipsis" },
+          menu: {
+            items: [
+              {
+                type: "action",
+                label: "Seleziona liste",
+                icon: { type: "sfSymbol", name: "checkmark.circle" },
+                onPress: () => enterEditMode(),
+              },
+              {
+                type: "submenu",
+                label: "Ordina liste",
+                icon: { type: "sfSymbol", name: "arrow.up.arrow.down" },
+                items: (Object.keys(sortLabels) as ListSortOption[]).map((opt) => ({
+                  type: "action" as const,
+                  label: sortLabels[opt],
+                  state: sortOption === opt ? ("on" as const) : ("off" as const),
+                  onPress: () => handleSortChange(opt),
+                })),
+              },
+              {
+                type: "action",
+                label: "Categorie A–Z",
+                icon: { type: "sfSymbol", name: "textformat.abc" },
+                state: categorySortAlpha ? "on" : "off",
+                onPress: handleToggleCategorySort,
+              },
+              {
+                type: "action",
+                label: "Richieste di amicizia",
+                icon: { type: "sfSymbol", name: "person.crop.circle.badge.plus" },
+                onPress: () => navigation.navigate("FriendRequests"),
+              },
+              ...(selectedCategory
+                ? [
+                    {
+                      type: "submenu" as const,
+                      label: `Categoria «${selectedCategory.name}»`,
+                      icon: { type: "sfSymbol" as const, name: "tag" as const },
+                      items: [
+                        {
+                          type: "action" as const,
+                          label: "Modifica categoria",
+                          icon: { type: "sfSymbol" as const, name: "pencil" as const },
+                          onPress: () => {
+                            setEditCatId(selectedCategory.id);
+                            setCatName(selectedCategory.name);
+                            setShowCatForm(true);
+                          },
+                        },
+                        {
+                          type: "action" as const,
+                          label: "Elimina categoria",
+                          icon: { type: "sfSymbol" as const, name: "trash" as const },
+                          destructive: true,
+                          onPress: handleDeleteCategory,
+                        },
+                      ],
+                    },
+                  ]
+                : []),
+            ],
+          },
+        },
+        {
+          type: "menu",
+          label: "Nuovo",
+          icon: { type: "sfSymbol", name: "plus" },
+          menu: {
+            items: [
+              {
+                type: "action",
+                label: "Nuova lista",
+                icon: { type: "sfSymbol", name: "list.bullet.rectangle" },
+                onPress: openNewList,
+              },
+              {
+                type: "action",
+                label: "Nuova categoria",
+                icon: { type: "sfSymbol", name: "tag" },
+                onPress: () => {
+                  setShowCatForm(true);
+                  setEditCatId(null);
+                  setCatName("");
+                },
+              },
+              {
+                type: "action",
+                label: "Trova utenti",
+                icon: { type: "sfSymbol", name: "person.badge.plus" },
+                onPress: () => navigation.navigate("FindUsers"),
+              },
+            ],
+          },
+        },
+      ],
+    });
+    // handleEditList/handleArchiveSelected ecc. sono ricreate a ogni render ma
+    // leggono sempre lo stato corrente tramite le dipendenze qui sotto.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    navigation,
+    t.dark,
+    showArchived,
+    editMode,
+    selectedIds,
+    sortedLists,
+    sortOption,
+    categorySortAlpha,
+    selectedCategory,
+    unreadCount,
+    showPopup,
+    lists,
+  ]);
+
+  const tileWidth = Math.floor((screenWidth - 40 - 12) / 2);
+  const dismissKeyboard = Keyboard.dismiss;
+
+  const openList = (list: TodoList, matchedText: string | undefined) => {
+    if (editMode) {
+      toggleSelected(list.id);
+      return;
+    }
+    navigation.navigate("ListDetail", {
+      listId: list.id,
+      todosCount: list.todos.length,
+      initialSearch: matchedText ? searchQuery.trim() : undefined,
+    });
+  };
+
+  // Caricamento a tutto schermo solo se non esiste NESSUN dato salvato (es.
+  // login appena fatto con prefetch fallito): altrimenti la Home si mostra
+  // subito dalla cache, anche prima di sapere se la sessione è ancora valida.
+  if (!user && snapshot.lists === null) {
     return (
-      <View className="flex-1 items-center justify-center gap-6 bg-gray-100 dark:bg-gray-900">
-        <Image
-          source={
-            Platform.OS === "android"
-              ? isDark
-                ? require("../../assets/android-logo-theme-dark.png")
-                : require("../../assets/android-logo-theme-light.png")
-              : isDark
-                ? require("../../assets/logo-theme-dark.png")
-                : require("../../assets/logo-theme-light.png")
-          }
-          style={{ width: 165, height: 52, resizeMode: "contain" }}
-        />
-        <ActivityIndicator size="large" color="#3B82F6" />
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 24, backgroundColor: t.bg }}>
+        <Image source={t.dark ? LOGO.dark : LOGO.light} style={{ width: 165, height: 52, resizeMode: "contain" }} />
+        <ActivityIndicator size="large" color={t.ink} />
       </View>
     );
   }
 
-  // Il tap fuori dalla barra chiude SOLO la tastiera, non la ricerca:
-  // chiuderla azzererebbe anche il filtro, impedendo di scorrere i risultati
-  // appena trovati. La ricerca si chiude con la X o col bottone lente.
-  // L'onPress del Pressable esterno scatta solo quando il tocco non è già
-  // stato gestito da un Pressable/gesture più interno (card, bottoni) —
-  // comportamento di default in RN, non serve stopPropagation esplicito.
-  const dismissKeyboardOnOutsideTap = searchOpen ? Keyboard.dismiss : undefined;
-
   return (
-    <View className="flex-1 bg-gray-100 dark:bg-gray-900">
-      <Navbar scrollY={scrollY} />
+    <View style={{ flex: 1 }}>
 
-      <Pressable className="flex-1" onPress={dismissKeyboardOnOutsideTap}>
-      <Animated.ScrollView
-        ref={scrollViewRef}
-        className="flex-1"
-        contentContainerStyle={{
-          padding: 24,
-          paddingTop: NAVBAR_BASE_HEIGHT + insets.top + 24,
-          paddingBottom: 120,
-        }}
-        onScroll={onScroll}
-        scrollEventThrottle={16}
-        // Scorrere chiude la ricerca e la tastiera, come nelle app native di
-        // sistema: completa il tap fuori gestito dal Pressable qui sopra.
-        onScrollBeginDrag={dismissKeyboardOnOutsideTap}
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onScrollBeginDrag={dismissKeyboard}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.sub} />}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
       >
-        {searchOpen && (
-          <Animated.View
-            entering={FadeInDown.duration(220)}
-            exiting={FadeOutUp.duration(160)}
-            className="mb-4 flex-row items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 dark:border-gray-700 dark:bg-gray-800"
+        <PaperBackdrop />
+        <Text style={{ fontFamily: FONT.semibold, fontSize: 15, color: t.sub, marginBottom: 14 }}>
+          {showArchived
+            ? archivedTotal === 0 ? "Nessuna lista archiviata" : `${archivedTotal} ${archivedTotal === 1 ? "lista archiviata" : "liste archiviate"}`
+            : pendingTotal === 0 ? "Niente da fare, per ora" : `${pendingTotal} ${pendingTotal === 1 ? "attività" : "attività"} da completare`}
+        </Text>
+
+        {/* Selettore categoria: chip scorrevoli (target del tour "categories") */}
+        <View
+          ref={categoryPickerTarget.ref}
+          onLayout={categoryPickerTarget.onLayout}
+          collapsable={false}
+          style={{ marginHorizontal: -20, marginBottom: 18 }}
+        >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }}
+            keyboardShouldPersistTaps="handled"
           >
-            <Search size={18} color="#6B7280" />
-            <TextInput
-              ref={searchInputRef}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder="Cerca liste o todo..."
-              className="flex-1 py-3 text-gray-900 dark:text-white"
-            />
-            <Pressable
-              onPress={() => {
-                setSearchOpen(false);
-                setSearchQuery("");
-              }}
-            >
-              <X size={18} color="#6B7280" />
-            </Pressable>
-          </Animated.View>
-        )}
-
-        {/* Azioni rapide: amici */}
-        <View className="mb-4 flex-row gap-3">
-          <TourTargetView targetId="welcome-find-users" style={{ flex: 1 }}>
-            <Pressable
-              onPress={() => navigation.navigate("FindUsers")}
-              accessibilityLabel="Trova Utenti"
-              className="h-14 items-center justify-center rounded-2xl android:rounded-xl bg-blue-500"
-            >
-              <Users size={22} color="#FFFFFF" />
-            </Pressable>
-          </TourTargetView>
-
-          <TourTargetView targetId="welcome-friend-requests" style={{ flex: 1 }}>
-            <Pressable
-              onPress={() => navigation.navigate("FriendRequests")}
-              accessibilityLabel="Richieste di Amicizia"
-              className="h-14 items-center justify-center rounded-2xl android:rounded-xl bg-green-500"
-            >
-              <UserPlus size={22} color="#FFFFFF" />
-            </Pressable>
-          </TourTargetView>
-
-          <TourTargetView targetId="welcome-friends" style={{ flex: 1 }}>
-            <Pressable
-              onPress={() => navigation.navigate("Friends")}
-              accessibilityLabel="I Miei Amici"
-              className="h-14 items-center justify-center rounded-2xl android:rounded-xl bg-purple-500"
-            >
-              <UserCheck size={22} color="#FFFFFF" />
-            </Pressable>
-          </TourTargetView>
-        </View>
-
-        {/* Azioni rapide: categoria, archivio, cerca */}
-        <View className="mb-4 flex-row gap-3">
-          <TourTargetView targetId="welcome-new-category" style={{ flex: 1 }}>
-            <Pressable
-              onPress={() => {
-                setShowCatForm(true);
-                setEditCatId(null);
-                setCatName("");
-              }}
-              accessibilityLabel="Nuova Categoria"
-              className="h-14 items-center justify-center rounded-2xl android:rounded-xl bg-yellow-500"
-            >
-              <Plus size={22} color="#FFFFFF" />
-            </Pressable>
-          </TourTargetView>
-
-          <TourTargetView targetId="welcome-archive" style={{ flex: 1 }}>
-            <AnimatedPressable
-              active={showArchived}
-              onPress={() => setShowArchived((prev) => !prev)}
-              accessibilityLabel={showArchived ? "Mostra attive" : "Mostra archivio"}
-              className={`h-14 items-center justify-center rounded-2xl android:rounded-xl ${
-                showArchived ? "bg-orange-500" : "bg-gray-500"
-              }`}
-            >
-              {showArchived ? (
-                <ArchiveRestore size={22} color="#FFFFFF" />
-              ) : (
-                <Archive size={22} color="#FFFFFF" />
-              )}
-              {archivedCount > 0 && !showArchived && (
-                <View className="absolute -right-1 -top-1 h-5 w-5 items-center justify-center rounded-full bg-orange-600">
-                  <Text className="text-xs text-white">{archivedCount}</Text>
-                </View>
-              )}
-            </AnimatedPressable>
-          </TourTargetView>
-
-          {!searchOpen && (
-            <TourTargetView targetId="welcome-search" style={{ flex: 1 }}>
-              <Pressable
-                onPress={() => setSearchOpen(true)}
-                accessibilityLabel="Cerca"
-                className="h-14 items-center justify-center rounded-2xl android:rounded-xl bg-gray-600"
-              >
-                <Search size={22} color="#FFFFFF" />
-              </Pressable>
-            </TourTargetView>
-          )}
-        </View>
-
-        {/* Selettore categoria */}
-        <View className="mb-6 flex-row gap-2">
-          <Pressable
-            ref={categoryPickerTarget.ref}
-            onLayout={categoryPickerTarget.onLayout}
-            collapsable={false}
-            onPress={() => categoryPickerRef.current?.present()}
-            className="flex-1 flex-row items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white py-3 dark:border-gray-700 dark:bg-gray-800"
-          >
-            <Text className="font-medium text-gray-800 dark:text-gray-200">
-              {selectedCategory ? selectedCategory.name : "Tutte le categorie"}
-            </Text>
-          </Pressable>
-
-          {selectedCategory && (
-            <Pressable
-              onPress={() => {
-                setEditCatId(selectedCategory.id);
-                setCatName(selectedCategory.name);
-                setShowCatForm(true);
-              }}
-              className="items-center justify-center rounded-xl border border-gray-200 bg-white px-4 dark:border-gray-700 dark:bg-gray-800"
-            >
-              <Pencil size={18} color="#6B7280" />
-            </Pressable>
-          )}
+            <GlassPill label="Tutte" active={selectedCategory === null} onPress={() => handleSelectCategory(null)} />
+            {sortedCategories.map((cat) => (
+              <GlassPill
+                key={cat.id}
+                label={cat.name}
+                active={selectedCategory?.id === cat.id}
+                onPress={() => handleSelectCategory(cat)}
+                onLongPress={() => {
+                  setEditCatId(cat.id);
+                  setCatName(cat.name);
+                  setShowCatForm(true);
+                }}
+              />
+            ))}
+          </ScrollView>
         </View>
 
         {isLoadingLists ? (
-          <View className="gap-4">
-            {Array.from({ length: skeletonCount }).map((_, i) => (
-              <ListCardSkeleton key={i} />
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+            {Array.from({ length: Math.max(skeletonCount, 2) }).map((_, i) => (
+              <ListTileSkeleton key={i} width={tileWidth} />
             ))}
           </View>
         ) : sortedLists.length === 0 ? (
           searchQuery.trim() ? (
-            <Animated.View
-              key={`empty-search`}
-              entering={FadeIn.duration(220)}
-              exiting={FadeOut.duration(160)}
-              className="mt-6 rounded-xl border border-gray-200/50 bg-white/70 p-6 dark:border-white/20 dark:bg-gray-800/70"
-            >
-              <Text className="text-center text-lg text-gray-700 dark:text-gray-300">
-                {`Nessun risultato per "${searchQuery}"`}
-              </Text>
-            </Animated.View>
+            <EmptyNote>{`Nessun risultato per "${searchQuery}"`}</EmptyNote>
           ) : (
-            <Animated.View
-              key={`empty-${showArchived}`}
-              entering={FadeIn.duration(220)}
-            >
+            <Animated.View key={`empty-${showArchived}`} entering={FadeIn.duration(220)}>
               <Image
                 source={
                   theme === "dark"
@@ -834,11 +1129,7 @@ export default function HomeScreen({ navigation }: Props) {
                     : require("../../assets/feedback-empty-themelight.png")
                 }
                 style={{
-                  // Il contenitore ha 24px di padding per lato: per uscirne
-                  // ed essere visibilmente più grande della larghezza
-                  // disponibile, va usata l'intera larghezza schermo (px
-                  // assoluti, non percentuale del contenitore) più un extra.
-                  width: Dimensions.get("window").width * 1.15,
+                  width: screenWidth * 1.15,
                   alignSelf: "center",
                   height: undefined,
                   aspectRatio: 1536 / 1024,
@@ -848,468 +1139,106 @@ export default function HomeScreen({ navigation }: Props) {
             </Animated.View>
           )
         ) : (
-          <ListsContainer searchActive={!!searchQuery.trim()} showArchived={showArchived}>
-            {groupedLists.map((group) => (
-            <View key={group.categoryName} className="mb-8">
-              <Text className="mb-4 text-2xl font-bold text-gray-800 dark:text-gray-200">
+          groupedLists.map((group, gi) => (
+            <View key={group.categoryName} style={{ marginBottom: 22 }}>
+              <Text style={{ fontFamily: FONT.black, fontSize: 22, color: t.ink, marginBottom: 12, letterSpacing: -0.3 }}>
                 {group.categoryName}
               </Text>
-
-              <View className="gap-4">
-                {group.lists.map((list) => {
-                  const completed = list.todos.filter((t) => t.completed).length;
-                  const pending = list.todos.length - completed;
-                  // Guida contestuale "listCard": i suoi target (condividi/
-                  // elimina in edit mode) vanno registrati solo sulla card
-                  // della lista appena creata, non su tutte — altrimenti
-                  // l'overlay evidenzierebbe la prima card del gruppo invece
-                  // di quella che l'utente ha appena visto comparire.
-                  const isMostRecentList = lists.length > 0 && list.id === lists[lists.length - 1].id;
-
-                  // Se la ricerca ha portato questa lista in vista per un
-                  // match su un suo todo (non sul nome lista), mostra quel
-                  // todo evidenziato al posto del contatore: è quello che
-                  // l'utente stava cercando, non quante ToDo restano.
-                  const trimmedQuery = searchQuery.trim().toLowerCase();
-                  const matchedTodo = trimmedQuery
-                    ? list.todos.find((t) =>
-                        (t.text || t.title || "").toLowerCase().includes(trimmedQuery)
-                      )
-                    : undefined;
-
-                  return (
-                    // WiggleView fuori da SwipeableRow, non dentro: quella
-                    // ha overflow-hidden per contenere lo swipe orizzontale,
-                    // e tagliava gli angoli della card durante la rotazione
-                    // del tremolio (che li fa sporgere di qualche px).
-                    // Solo iOS: su Android il tremolio "jiggle" stile iOS
-                    // risultava fuori posto/fastidioso — l'animazione di
-                    // comparsa delle icone (ZoomIn/ZoomOut sotto) basta da
-                    // sola a comunicare l'ingresso in modalità modifica.
-                    //
-                    // NIENT'entering/exiting qui: le card sono raggruppate
-                    // per categoria (groupedLists) e la key di ogni gruppo
-                    // può cambiare a runtime — un entering/exiting per
-                    // singola card, sommato al FadeIn del ListsContainer
-                    // esterno che avvolge l'intero elenco, causava card che
-                    // restavano bloccate a metà transizione (invisibili ma
-                    // ancora presenti nel layout, spazi vuoti enormi tra le
-                    // card visibili).
-                    <WiggleView
-                      key={list.id}
-                      enabled={Platform.OS === "ios" && editMode && list.is_owner !== false}
-                    >
-                      <SwipeableRow
-                        disabled={editMode}
-                        leftAction={{
-                          icon: <Pencil size={20} color="#FFFFFF" />,
-                          backgroundClassName: "bg-yellow-400",
-                          onTrigger: () => handleEditList(list),
-                        }}
-                        rightAction={{
-                          icon: list.is_archived ? (
-                            <ArchiveRestore size={20} color="#FFFFFF" />
-                          ) : (
-                            <Archive size={20} color="#FFFFFF" />
-                          ),
-                          backgroundClassName: list.is_archived
-                            ? "bg-green-500"
-                            : "bg-orange-500",
-                          onTrigger: () =>
-                            handleArchiveList(list.id, list.is_archived || false),
-                        }}
-                      >
-                        <Pressable
-                          onPress={() => {
-                            // In modalità modifica il tap sulla card non deve
-                            // aprire la lista: quella modalità serve solo per
-                            // modificare/archiviare/eliminare le liste stesse,
-                            // non per navigare dentro il loro contenuto.
-                            if (editMode) return;
-                            navigation.navigate("ListDetail", {
-                              listId: list.id,
-                              todosCount: list.todos.length,
-                              initialSearch: matchedTodo ? searchQuery.trim() : undefined,
-                            });
-                          }}
-                          className={`min-h-[110px] flex-row items-center rounded-xl border border-gray-200/50 p-4 dark:border-white/20 ${CARD_BG[list.color] ?? CARD_BG.blue}`}
-                        >
-                          {/* Barretta accento accanto al testo, non più sul
-                              bordo della card: stesso pattern del riferimento
-                              (piccola pillola verticale con inset invece di
-                              un border-left a tutta altezza). */}
-                          <View
-                            style={{
-                              width: 4,
-                              borderRadius: 2,
-                              alignSelf: "stretch",
-                              marginVertical: 6,
-                              marginRight: 14,
-                              backgroundColor: CARD_ACCENT_HEX[list.color] ?? CARD_ACCENT_HEX.blue,
-                            }}
-                          />
-                          <View className="flex-1 justify-center">
-                            {list.is_shared && list.shared_by && (
-                              <View className="mb-1 flex-row items-center gap-1 self-start rounded-md bg-purple-100 px-2 py-1 dark:bg-purple-900/60">
-                                <Users size={12} color="#7C3AED" />
-                                <Text className="text-xs text-purple-700 dark:text-purple-300">
-                                  Condivisa da {list.shared_by.full_name}
-                                </Text>
-                              </View>
-                            )}
-                            <HighlightText
-                              text={list.name}
-                              highlight={searchQuery}
-                              className="mb-2 text-xl font-semibold text-gray-900 dark:text-white"
-                            />
-                            {matchedTodo ? (
-                              <HighlightText
-                                text={matchedTodo.text || matchedTodo.title || ""}
-                                highlight={searchQuery}
-                                numberOfLines={1}
-                                className="text-sm text-gray-600 dark:text-gray-300"
-                              />
-                            ) : (
-                              <Text className="text-sm text-gray-600 dark:text-gray-300">
-                                {list.todos.length === 0
-                                  ? "Nessuna ToDo"
-                                  : `${pending} ToDo da completare, ${completed} completate.`}
-                              </Text>
-                            )}
-
-                            {editMode && list.is_owner !== false && (
-                              <Animated.View
-                                entering={ZoomIn.duration(180)}
-                                exiting={ZoomOut.duration(140)}
-                                className="mt-3 flex-row gap-2 self-end"
-                              >
-                                {/* Solo Condividi ed Elimina: Modifica e
-                                    Archivia sono coperti dallo swipe, ma con
-                                    lo swipe disabilitato in edit mode (sotto)
-                                    restano comunque raggiungibili uscendo
-                                    dalla modalità modifica. */}
-                                <TourTargetView targetId="list-share-button" enabled={isMostRecentList}>
-                                  <Pressable
-                                    onPress={() => setShareListTarget(list)}
-                                    className="rounded-lg bg-purple-100/80 p-2 dark:bg-purple-900/60"
-                                  >
-                                    <Share2 size={16} color="#7C3AED" />
-                                  </Pressable>
-                                </TourTargetView>
-                                <TourTargetView targetId="list-delete-button" enabled={isMostRecentList}>
-                                  <Pressable
-                                    onPress={() => setShowDeleteConfirmId(list.id)}
-                                    className="rounded-lg bg-red-100 p-2 dark:bg-red-900/60"
-                                  >
-                                    <Trash size={16} color="#DC2626" />
-                                  </Pressable>
-                                </TourTargetView>
-                              </Animated.View>
-                            )}
-                          </View>
-                        </Pressable>
-                      </SwipeableRow>
-                    </WiggleView>
-                  );
-                })}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+                {group.lists.map((list, li) => (
+                  <TourTargetView key={list.id} targetId="home-first-list" enabled={gi === 0 && li === 0}>
+                  <ListTile
+                    list={list}
+                    width={tileWidth}
+                    searchQuery={searchQuery}
+                    selectMode={editMode}
+                    selected={selectedIds.includes(list.id)}
+                    onPress={openList}
+                    onLongPress={(l) => {
+                      if (editMode) toggleSelected(l.id);
+                      else setPreviewListId(l.id);
+                    }}
+                  />
+                  </TourTargetView>
+                ))}
               </View>
             </View>
-          ))}
-          </ListsContainer>
+          ))
         )}
-      </Animated.ScrollView>
-      </Pressable>
+      </ScrollView>
 
-      <BottomNav
-        showHome
-        showProfile
-        showAdd
-        showEdit
-        showSort
-        editMode={editMode}
-        sortOption={sortOption}
-        onHomePress={() => scrollViewRef.current?.scrollTo({ y: 0, animated: true })}
-        onToggleEdit={() => {
-          const next = !editMode;
-          setEditMode(next);
-          showAlert(next ? "warning" : "success", next ? "Modalità modifica attivata" : "Modalità modifica disattivata");
-          // Guida contestuale: se il tour "listCard" è fermo sullo step del
-          // bottone modifica, l'averlo appena toccato è il segnale per
-          // avanzare allo step successivo (condividi/elimina sulla card),
-          // che però compare solo dopo che editMode è true — il ritardo
-          // lascia comparire quelle icone (FadeIn) prima di evidenziarle.
-          if (next) setTimeout(() => nextStep(), 350);
+
+      {/* Creazione/modifica lista e categoria: sheet di vetro dal basso */}
+      <ListFormSheet
+        visible={showForm}
+        editing={editListId !== null}
+        name={newListName}
+        onChangeName={setNewListName}
+        color={newListColor}
+        onChangeColor={setNewListColor}
+        categories={categories}
+        categoryId={newListCategory}
+        onChangeCategory={setNewListCategory}
+        onNewCategory={() => {
+          catFromFormRef.current = true;
+          setShowForm(false);
+          setEditCatId(null);
+          setCatName("");
+          setTimeout(() => setShowCatForm(true), 280);
         }}
-        onCycleSortOption={() => {
-          const options: ListSortOption[] = ["created", "alphabetical", "complete"];
-          const next = options[(options.indexOf(sortOption) + 1) % options.length];
-          handleSortChange(next);
-        }}
-        onAdd={() => {
-          setShowForm(true);
-          setEditListId(null);
-          setNewListName("");
-          setNewListColor("blue");
-          setNewListCategory(null);
-        }}
-        addTitle="Nuova Lista"
-        editTitle="Modifica Liste"
+        onCancel={cancelListForm}
+        onSubmit={handleCreateOrEditList}
       />
 
-      {/* Modale creazione/modifica lista */}
-      <BubbleModal
-        visible={showForm}
-        onRequestClose={() => {
-          setShowForm(false);
-          setEditListId(null);
-        }}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-            <Text className="mb-4 text-xl font-semibold text-gray-900 dark:text-white">
-              {editListId !== null ? "Modifica Lista" : "Nuova Lista"}
-            </Text>
-
-            <TextInput
-              value={newListName}
-              onChangeText={setNewListName}
-              placeholder="Nome della lista"
-              className="mb-3 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
-            />
-
-            <Text className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-              Colore
-            </Text>
-            <View className="mb-4 flex-row gap-2">
-              {(["blue", "green", "yellow", "red", "purple"] as const).map((color) => (
-                <Pressable
-                  key={color}
-                  onPress={() => setNewListColor(color)}
-                  className={`h-9 w-9 rounded-full border-2 ${
-                    newListColor === color ? "border-gray-900 dark:border-white" : "border-transparent"
-                  }`}
-                  style={{ backgroundColor: COLOR_HEX[color] }}
-                />
-              ))}
-            </View>
-
-            <Text className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-              Categoria
-            </Text>
-            <ScrollView horizontal className="mb-4" showsHorizontalScrollIndicator={false}>
-              <Pressable
-                onPress={() => setNewListCategory(null)}
-                className={`mr-2 rounded-full px-3 py-1.5 ${
-                  newListCategory === null ? "bg-blue-600" : "bg-gray-200 dark:bg-gray-700"
-                }`}
-              >
-                <Text
-                  className={newListCategory === null ? "text-white" : "text-gray-700 dark:text-gray-300"}
-                >
-                  Nessuna
-                </Text>
-              </Pressable>
-              {categories.map((cat) => (
-                <Pressable
-                  key={cat.id}
-                  onPress={() => setNewListCategory(cat.id)}
-                  className={`mr-2 rounded-full px-3 py-1.5 ${
-                    newListCategory === cat.id ? "bg-blue-600" : "bg-gray-200 dark:bg-gray-700"
-                  }`}
-                >
-                  <Text
-                    className={newListCategory === cat.id ? "text-white" : "text-gray-700 dark:text-gray-300"}
-                  >
-                    {cat.name}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-
-            <View className="flex-row gap-3">
-              <Pressable
-                onPress={() => {
-                  setShowForm(false);
-                  setEditListId(null);
-                }}
-                className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-              >
-                <Text className="text-center text-gray-700 dark:text-gray-300">Annulla</Text>
-              </Pressable>
-              <Pressable
-                onPress={handleCreateOrEditList}
-                className="flex-1 rounded-lg bg-blue-600 py-2.5"
-              >
-                <Text className="text-center font-medium text-white">
-                  {editListId !== null ? "Salva" : "Crea"}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-      </BubbleModal>
-
-      {/* Modale categoria */}
-      <BubbleModal
+      <CategoryFormSheet
         visible={showCatForm}
-        onRequestClose={() => {
-          setShowCatForm(false);
-          setEditCatId(null);
+        editing={!!editCatId}
+        name={catName}
+        onChangeName={setCatName}
+        onCancel={cancelCatForm}
+        onSubmit={handleCreateOrEditCat}
+      />
+
+      {/* Pressione lunga: anteprima + azioni */}
+      <ListPreview
+        list={lists.find((l) => l.id === previewListId) ?? null}
+        onClose={() => setPreviewListId(null)}
+        onToggleTodo={handleToggleTodoFromPreview}
+        onOpen={(l) => openList(l, undefined)}
+        onEdit={handleEditList}
+        onShare={(l) => setShareListTarget(l)}
+        onArchive={(l) => handleArchiveList(l.id, !!l.is_archived)}
+        onDelete={async (l) => {
+          const ok = await confirmDestructive({
+            message: `Eliminare «${l.name}» e tutte le sue ToDo? Non si può annullare.`,
+            confirmLabel: "Elimina lista",
+            dark: t.dark,
+          });
+          if (ok) handleDeleteList(l.id);
         }}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-            <Text className="mb-4 text-xl font-semibold text-gray-900 dark:text-white">
-              {editCatId ? "Modifica Categoria" : "Nuova Categoria"}
-            </Text>
-            <TextInput
-              value={catName}
-              onChangeText={setCatName}
-              placeholder="Nome categoria"
-              className="mb-4 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
-            />
-            <View className="flex-row gap-3">
-              <Pressable
-                onPress={() => {
-                  setShowCatForm(false);
-                  setEditCatId(null);
-                }}
-                className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-              >
-                <Text className="text-center text-gray-700 dark:text-gray-300">Annulla</Text>
-              </Pressable>
-              <Pressable
-                onPress={handleCreateOrEditCat}
-                className="flex-1 rounded-lg bg-blue-600 py-2.5"
-              >
-                <Text className="text-center font-medium text-white">
-                  {editCatId ? "Salva" : "Crea"}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-      </BubbleModal>
-
-      {/* Selettore categoria: bottom sheet nativo con gesture di trascinamento */}
-      <BottomSheetModal
-        ref={categoryPickerRef}
-        enableDynamicSizing
-        maxDynamicContentSize={Dimensions.get("window").height - insets.top - 40}
-        backgroundComponent={GlassBottomSheetBackground}
-        handleIndicatorStyle={{ backgroundColor: isDark ? "#4B5563" : "#D1D5DB" }}
-        backdropComponent={(props) => (
-          <GlassBottomSheetBackdrop {...props} onClose={() => categoryPickerRef.current?.dismiss()} />
-        )}
-      >
-        <BottomSheetScrollView
-          style={{ paddingHorizontal: 16 }}
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 16 }}
-        >
-          <Text className="mb-3 text-center text-lg font-semibold text-gray-900 dark:text-white">
-            Filtra per categoria
-          </Text>
-
-          <Pressable
-            onPress={() => handleSelectCategory(null)}
-            className={`mb-3 rounded-2xl android:rounded-xl px-6 py-5 ${
-              selectedCategory === null ? "bg-blue-600" : "bg-gray-100 dark:bg-gray-800"
-            }`}
-          >
-            <Text
-              className={`text-center text-lg font-medium ${
-                selectedCategory === null ? "text-white" : "text-gray-800 dark:text-gray-200"
-              }`}
-            >
-              Tutte le categorie
-            </Text>
-          </Pressable>
-          {categories.map((cat) => {
-            const selected = selectedCategory?.id === cat.id;
-            return (
-              <Pressable
-                key={cat.id}
-                onPress={() => handleSelectCategory(cat)}
-                className={`mb-3 rounded-2xl android:rounded-xl px-6 py-5 ${
-                  selected ? "bg-blue-600" : "bg-gray-100 dark:bg-gray-800"
-                }`}
-              >
-                <Text
-                  className={`text-center text-lg font-medium ${
-                    selected ? "text-white" : "text-gray-800 dark:text-gray-200"
-                  }`}
-                >
-                  {cat.name}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </BottomSheetScrollView>
-      </BottomSheetModal>
-
-      {/* Conferma eliminazione lista */}
-      <BubbleModal
-        visible={showDeleteConfirmId !== null}
-        onRequestClose={() => setShowDeleteConfirmId(null)}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-          <Text className="mb-4 text-lg font-semibold text-gray-900 dark:text-white">
-            Confermi eliminazione?
-          </Text>
-          <View className="flex-row gap-3">
-            <Pressable
-              onPress={() => setShowDeleteConfirmId(null)}
-              className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-            >
-              <Text className="text-center text-gray-700 dark:text-gray-300">No</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                if (showDeleteConfirmId !== null) handleDeleteList(showDeleteConfirmId);
-                setShowDeleteConfirmId(null);
-              }}
-              className="flex-1 rounded-lg bg-red-600 py-2.5"
-            >
-              <Text className="text-center font-medium text-white">Sì</Text>
-            </Pressable>
-          </View>
-        </View>
-      </BubbleModal>
+      />
 
       <ShareListModal
         isOpen={shareListTarget !== null}
         onClose={() => setShareListTarget(null)}
         listId={shareListTarget?.id ?? 0}
         listName={shareListTarget?.name ?? ""}
+        listColor={shareListTarget?.color}
       />
 
       <ParticleBurst ref={particleBurstRef} />
-      <SupportWidget />
     </View>
   );
 }
 
-const COLOR_HEX: Record<string, string> = {
-  blue: "#3B82F6",
-  green: "#22C55E",
-  yellow: "#EAB308",
-  red: "#EF4444",
-  purple: "#A855F7",
-};
+function ListTileSkeleton({ width }: { width: number }) {
+  return (
+    <View style={{ width, minHeight: 132, borderRadius: 26, padding: 14, justifyContent: "space-between" }}>
+      <Skeleton className="h-9 w-9 rounded-full" />
+      <View style={{ gap: 8 }}>
+        <Skeleton className="h-5 w-3/4 rounded-md" />
+        <Skeleton className="h-3 w-1/2 rounded-md" />
+      </View>
+    </View>
+  );
+}

@@ -27,6 +27,24 @@ async function safeJson<T>(res: Response, context: string): Promise<T> {
   return res.json();
 }
 
+/**
+ * Errore HTTP con lo status: permette alla coda di sync di distinguere un
+ * guasto temporaneo del server (5xx, da riprovare più tardi) da un rifiuto
+ * vero (4xx, da scartare) invece di trattarli allo stesso modo.
+ */
+export class HttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
+
+function assertOk(res: Response, context: string): void {
+  if (!res.ok) throw new HttpError(`${context} failed: ${res.status}`, res.status);
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const token = await getAccessToken();
 
@@ -140,6 +158,7 @@ export async function editList(
     method: "PUT",
     body: JSON.stringify(body),
   });
+  assertOk(res, "editList");
   invalidateCache(/^lists?:/);
   return res.json();
 }
@@ -155,6 +174,7 @@ export async function createList(
     method: "POST",
     body: JSON.stringify(body),
   });
+  assertOk(res, "createList");
   invalidateCache(/^lists:/);
   return res.json();
 }
@@ -163,8 +183,10 @@ export async function deleteList(listId: number) {
   const res = await fetchWithAuth(`${API_URL}/lists/${listId}/`, {
     method: "DELETE",
   });
+  assertOk(res, "deleteList");
   invalidateCache(/^lists?:/);
-  return res.json();
+  // DELETE risponde tipicamente 204 No Content: nessun body da parsare.
+  return null;
 }
 
 // 📦 Archivia/Disarchivia lista
@@ -172,16 +194,18 @@ export async function archiveList(listId: number) {
   const res = await fetchWithAuth(`${API_URL}/lists/${listId}/archive/`, {
     method: "PATCH",
   });
+  assertOk(res, "archiveList");
   invalidateCache(/^lists?:/);
-  return res.json();
+  return res.json().catch(() => null);
 }
 
 export async function unarchiveList(listId: number) {
   const res = await fetchWithAuth(`${API_URL}/lists/${listId}/unarchive/`, {
     method: "PATCH",
   });
+  assertOk(res, "unarchiveList");
   invalidateCache(/^lists?:/);
-  return res.json();
+  return res.json().catch(() => null);
 }
 
 // --- 📂 CATEGORIE ---
@@ -209,6 +233,7 @@ export async function createCategory(name: string) {
     method: "POST",
     body: JSON.stringify({ name }),
   });
+  assertOk(res, "createCategory");
   invalidateCache(/^categories:/);
   return res.json();
 }
@@ -218,6 +243,7 @@ export async function editCategory(categoryId: number, name: string) {
     method: "PATCH",
     body: JSON.stringify({ name }),
   });
+  assertOk(res, "editCategory");
   invalidateCache(/^categories:/);
   return res.json();
 }
@@ -249,7 +275,7 @@ export async function createTodo(
     method: "POST",
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`Errore creazione todo: ${res.status}`);
+  assertOk(res, "createTodo");
   invalidateCache(/^lists?:/);
   return res.json();
 }
@@ -258,7 +284,7 @@ export async function toggleTodo(todoId: number) {
   const res = await fetchWithAuth(`${API_URL}/todos/${todoId}/toggle/`, {
     method: "PATCH",
   });
-  if (!res.ok) throw new Error(`Errore toggle todo: ${res.status}`);
+  assertOk(res, "toggleTodo");
   invalidateCache(/^lists?:/);
   return res.json();
 }
@@ -267,7 +293,7 @@ export async function deleteTodo(todoId: number) {
   const res = await fetchWithAuth(`${API_URL}/todos/${todoId}/`, {
     method: "DELETE",
   });
-  if (!res.ok) throw new Error(`Errore eliminazione todo: ${res.status}`);
+  assertOk(res, "deleteTodo");
   invalidateCache(/^lists?:/);
   // DELETE risponde tipicamente 204 No Content: nessun body da parsare.
   return null;
@@ -290,7 +316,7 @@ export async function updateTodo(
     method: "PATCH",
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`Errore aggiornamento todo: ${res.status}`);
+  assertOk(res, "updateTodo");
   invalidateCache(/^lists?:/);
   return res.json();
 }
@@ -361,6 +387,7 @@ export async function getSelectedCategory() {
       const res = await fetchWithAuth(`${API_URL}/categories/selected/`, {
         method: "GET",
       });
+      assertOk(res, "getSelectedCategory");
       return res.json();
     },
     CACHE_TTL.USER_PREFS
@@ -369,10 +396,10 @@ export async function getSelectedCategory() {
 
 // --- 📊 PREFERENZE ORDINAMENTO ---
 export async function fetchListsSortOrder(): Promise<
-  "created" | "alphabetical" | "complete"
+  "created" | "alphabetical" | "complete" | null
 > {
   const res = await fetchWithAuth(`${API_URL}/lists/sort_order/`, {});
-  if (!res.ok) return "created";
+  if (!res.ok) return null;
   const { sort_order } = await res.json();
   return sort_order === "alphabetical" || sort_order === "complete"
     ? sort_order
@@ -392,9 +419,9 @@ export async function updateListsSortOrder(
   }
 }
 
-export async function fetchCategorySortAlpha(): Promise<boolean> {
+export async function fetchCategorySortAlpha(): Promise<boolean | null> {
   const res = await fetchWithAuth(`${API_URL}/categories/sort_preference/`, {});
-  if (!res.ok) return false;
+  if (!res.ok) return null;
   const { category_sort_alpha } = await res.json();
   return Boolean(category_sort_alpha);
 }

@@ -1,3 +1,5 @@
+import type { NavigatorScreenParams } from "@react-navigation/native";
+
 /**
  * Rotte dello stack. Rispecchiano quelle di react-router-dom nella webapp:
  *   "/"                              -> Login
@@ -9,6 +11,8 @@
  *   "/profile"                       -> Profile
  */
 export type RootStackParamList = {
+  /** Contenitore della barra schede nativa (Liste, Amici, Archivio, Profilo). */
+  Tabs: NavigatorScreenParams<TabParamList> | undefined;
   /**
    * `verifyEmail` è opzionale: presente solo quando si arriva dal deep link
    * dell'email di verifica (taskly://verify-email/:uid/:token) — Login lo
@@ -19,7 +23,11 @@ export type RootStackParamList = {
   Register: undefined;
   ForgotPassword: undefined;
   ResetPassword: { uid: string; token: string };
+  /** Schede della barra nativa: ognuna è uno stack con la propria schermata
+   * radice. Le tipizzo qui (e non in tipi separati) perché le schermate le
+   * raggiungono sempre per nome da qualunque punto dell'app. */
   Home: undefined;
+  Archive: { archived: true } | undefined;
   /**
    * `todosCount` è opzionale: la Home lo passa (già conosce `list.todos.length`
    * dalla lista appena caricata) per dimensionare correttamente lo skeleton
@@ -30,4 +38,18 @@ export type RootStackParamList = {
   FindUsers: undefined;
   FriendRequests: undefined;
   Friends: undefined;
+};
+
+/** Stack interni alle schede: contengono solo la propria schermata radice. */
+export type ListeStackParamList = { Home: undefined };
+export type AmiciStackParamList = { Friends: undefined };
+export type ArchivioStackParamList = { Archive: { archived: true } | undefined };
+export type ProfiloStackParamList = { Profile: undefined };
+
+/** Schede della barra nativa. */
+export type TabParamList = {
+  Liste: NavigatorScreenParams<ListeStackParamList> | undefined;
+  Amici: NavigatorScreenParams<AmiciStackParamList> | undefined;
+  Archivio: NavigatorScreenParams<ArchivioStackParamList> | undefined;
+  Profilo: NavigatorScreenParams<ProfiloStackParamList> | undefined;
 };

@@ -1,23 +1,15 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { CheckCircle } from "lucide-react-native";
-import { useEffect, useRef, useState } from "react";
-import {
-  Animated,
-  Image,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ChevronLeft } from "lucide-react-native";
+import { useEffect, useState } from "react";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { register } from "../api/auth";
 import BubbleModal from "../components/BubbleModal";
 import FloatingLabelInput from "../components/FloatingLabelInput";
+import { AuthButton, AuthCard, AuthDialog, AuthHeader, AuthLink, AuthScreen } from "../components/AuthKit";
 import GlassSurface from "../components/GlassSurface";
 import { useAlert } from "../context/AlertContext";
 import { useNetwork } from "../context/NetworkContext";
-import { useTheme } from "../context/ThemeContext";
+import { DARK } from "../design/tokens";
 import type { RootStackParamList } from "../navigation/types";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Register">;
@@ -25,8 +17,6 @@ type Props = NativeStackScreenProps<RootStackParamList, "Register">;
 export default function RegisterScreen({ navigation }: Props) {
   const { isOnline } = useNetwork();
   const { showAlert } = useAlert();
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -39,24 +29,6 @@ export default function RegisterScreen({ navigation }: Props) {
   const [emailValid, setEmailValid] = useState(true);
   const [emailTouched, setEmailTouched] = useState(false);
   const [confirmTouched, setConfirmTouched] = useState(false);
-
-  const formOpacity = useRef(new Animated.Value(0)).current;
-  const formTranslateY = useRef(new Animated.Value(50)).current;
-
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(formOpacity, {
-        toValue: 1,
-        duration: 600,
-        useNativeDriver: true,
-      }),
-      Animated.timing(formTranslateY, {
-        toValue: 0,
-        duration: 600,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [formOpacity, formTranslateY]);
 
   useEffect(() => {
     setPasswordValid(
@@ -116,36 +88,25 @@ export default function RegisterScreen({ navigation }: Props) {
     }
   };
 
-  return (
-    <ScrollView
-      className="flex-1 bg-gray-900"
-      contentContainerStyle={{
-        flexGrow: 1,
-        justifyContent: "center",
-        alignItems: "center",
-      }}
-      keyboardShouldPersistTaps="handled"
-    >
-      <Animated.View
-        style={{
-          opacity: formOpacity,
-          transform: [{ translateY: formTranslateY }],
-          width: "100%",
-          maxWidth: 384,
-        }}
-        className="rounded-xl p-6"
-      >
-        <View className="mb-6 w-full items-center">
-          <Image
-            source={
-              Platform.OS === "android"
-                ? require("../../assets/android-logo-theme-dark.png")
-                : require("../../assets/logo-theme-dark.png")
-            }
-            style={{ width: 270, height: 84, resizeMode: "contain" }}
-          />
-        </View>
+  const T = DARK;
+  const logo = Platform.OS === "android" ? require("../../assets/android-logo-theme-dark.png") : require("../../assets/logo-theme-dark.png");
+  const goLogin = () => navigation.replace("Login");
 
+  return (
+    <AuthScreen T={T}>
+      <Pressable
+        onPress={() => (navigation.canGoBack() ? navigation.goBack() : goLogin())}
+        accessibilityRole="button"
+        accessibilityLabel="Indietro"
+        style={{ width: 44, height: 44, borderRadius: 22, overflow: "hidden", alignItems: "center", justifyContent: "center", marginBottom: 12 }}
+      >
+        <GlassSurface style={StyleSheet.absoluteFill} colorScheme="dark" tint="dark" intensity={70} isInteractive />
+        <ChevronLeft size={22} color={T.ink} />
+      </Pressable>
+
+      <AuthHeader T={T} logo={logo} title="Crea il tuo account" subtitle="Bastano pochi secondi" logoWidth={190} />
+
+      <AuthCard T={T}>
         <FloatingLabelInput
           label="Username"
           value={username}
@@ -165,9 +126,7 @@ export default function RegisterScreen({ navigation }: Props) {
           autoCorrect={false}
           keyboardType="email-address"
           textContentType="emailAddress"
-          error={
-            !emailValid && emailTouched ? "Inserisci una email valida" : null
-          }
+          error={!emailValid && emailTouched ? "Inserisci una email valida" : null}
           forceDark
         />
 
@@ -178,11 +137,7 @@ export default function RegisterScreen({ navigation }: Props) {
           isPassword
           autoCapitalize="none"
           autoCorrect={false}
-          error={
-            !passwordValid && password.length > 0
-              ? "Almeno 8 caratteri, una maiuscola e un numero"
-              : null
-          }
+          error={!passwordValid && password.length > 0 ? "Almeno 8 caratteri, una maiuscola e un numero" : null}
           forceDark
         />
 
@@ -194,61 +149,27 @@ export default function RegisterScreen({ navigation }: Props) {
           isPassword
           autoCapitalize="none"
           autoCorrect={false}
-          error={
-            !passwordMatch && confirmTouched
-              ? "Le password non corrispondono"
-              : null
-          }
+          error={!passwordMatch && confirmTouched ? "Le password non corrispondono" : null}
           forceDark
         />
+      </AuthCard>
 
-        <Pressable
-          onPress={handleRegister}
-          className="w-full items-center rounded border border-green-600 bg-green-600 py-3"
-        >
-          <Text className="font-semibold text-white">Registrati</Text>
-        </Pressable>
+      <AuthButton T={T} label="Registrati" onPress={handleRegister} />
+      <AuthLink T={T} prefix="Hai già un account?" label="Accedi" onPress={goLogin} />
 
-        <View className="mt-4 flex-row justify-center">
-          <Text className="text-sm text-gray-300">Hai già un account? </Text>
-          <Pressable onPress={() => navigation.replace("Login")}>
-            <Text className="text-sm text-blue-500">Accedi</Text>
-          </Pressable>
-        </View>
-      </Animated.View>
-
-      <BubbleModal
-        visible={showModal}
-        onRequestClose={() => setShowModal(false)}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full items-center overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-          <View className="mb-4 rounded-full bg-green-100 p-4 dark:bg-green-900/60">
-            <CheckCircle size={40} color="#16A34A" />
-          </View>
-          <Text className="mb-2 text-center text-xl font-semibold text-gray-900 dark:text-white">
-            Registrazione completata!
-          </Text>
-          <Text className="mb-6 text-center text-gray-600 dark:text-gray-300">
-            Conferma la mail per effettuare il login.
-          </Text>
-          <Pressable
-            onPress={() => {
-              setShowModal(false);
-              navigation.replace("Login");
-            }}
-            className="w-full rounded-lg bg-blue-600 py-2.5"
-          >
-            <Text className="text-center font-medium text-white">Ok</Text>
-          </Pressable>
-        </View>
+      <BubbleModal visible={showModal} onRequestClose={() => setShowModal(false)} contentStyle={{ width: "100%", maxWidth: 320 }}>
+        <AuthDialog
+          T={T}
+          kind="success"
+          title="Registrazione completata!"
+          message="Conferma la mail per effettuare il login."
+          buttonLabel="Ok"
+          onPress={() => {
+            setShowModal(false);
+            goLogin();
+          }}
+        />
       </BubbleModal>
-    </ScrollView>
+    </AuthScreen>
   );
 }

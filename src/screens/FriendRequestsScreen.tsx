@@ -1,9 +1,6 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { Check, X } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Image, Pressable, Text, View } from "react-native";
-import Animated, { useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ActivityIndicator, ScrollView, View } from "react-native";
 import { getCurrentUserJWT } from "../api/auth";
 import {
   acceptFriendRequest,
@@ -11,51 +8,48 @@ import {
   rejectFriendRequest,
   type FriendRequest,
 } from "../api/friends";
-import AnimatedAlert from "../components/AnimatedAlert";
-import Navbar, { NAVBAR_BASE_HEIGHT } from "../components/Navbar";
+import PaperBackdrop from "../components/PaperBackdrop";
+import PersonRow, { EmptyNote } from "../components/PersonRow";
+import RoundAction from "../components/RoundAction";
+import { useAlert } from "../context/AlertContext";
+import { useTheme } from "../context/ThemeContext";
 import type { RootStackParamList } from "../navigation/types";
 import { getAppCache, setAppCache } from "../services/storage";
 
 type Props = NativeStackScreenProps<RootStackParamList, "FriendRequests">;
 
-type Alert = { type: "success" | "error" | "warning"; message: string } | null;
-
-const AVATAR_BASE_URL = "https://bale231.pythonanywhere.com";
-
-/** Port di "Richieste di Amicizia" della webapp: lista richieste in arrivo con Accetta/Rifiuta. */
-export default function FriendRequestsScreen({ navigation }: Props) {
-  const insets = useSafeAreaInsets();
-  const scrollY = useSharedValue(0);
-  const onScroll = useAnimatedScrollHandler((event) => {
-    scrollY.value = event.contentOffset.y;
-  });
-
+/** Richieste di amicizia in arrivo: Accetta / Rifiuta (ottimistico). */
+export default function FriendRequestsScreen(_props: Props) {
+  const { tokens: t } = useTheme();
+  const { showAlert } = useAlert();
   const [requests, setRequests] = useState<FriendRequest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [alert, setAlert] = useState<Alert>(null);
 
-  const loadRequests = useCallback(async (hadCache: boolean) => {
-    if (!hadCache) setLoading(true);
-    try {
-      const data = await fetchFriendRequests();
-      setRequests(data);
-      const user = await getCurrentUserJWT();
-      if (user) await setAppCache("friendRequests", data, user.username ?? user.email ?? "unknown");
-    } catch (err) {
-      console.error("Errore caricamento richieste:", err);
-      if (!hadCache) setAlert({ type: "error", message: "Errore nel caricamento delle richieste" });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadRequests = useCallback(
+    async (hadCache: boolean) => {
+      if (!hadCache) setLoading(true);
+      try {
+        const data = await fetchFriendRequests();
+        setRequests(data);
+        const user = await getCurrentUserJWT();
+        if (user) setAppCache("friendRequests", data, user.username ?? user.email ?? "unknown");
+      } catch (err) {
+        console.error("Errore caricamento richieste:", err);
+        if (!hadCache) showAlert("error", "Errore nel caricamento delle richieste");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [showAlert]
+  );
 
   useEffect(() => {
     const init = async () => {
-      // Richieste già scaricate dal prefetch globale (login/avvio app):
-      // mostrate subito, poi un fetch silenzioso in background le aggiorna.
+      // Richieste già scaricate dal prefetch: mostrate subito, poi un fetch
+      // silenzioso in background le aggiorna.
       const user = await getCurrentUserJWT();
       const cached = user
-        ? await getAppCache<FriendRequest[]>("friendRequests", user.username ?? user.email ?? "unknown")
+        ? getAppCache<FriendRequest[]>("friendRequests", user.username ?? user.email ?? "unknown")
         : null;
       if (cached) {
         setRequests(cached);
@@ -68,104 +62,57 @@ export default function FriendRequestsScreen({ navigation }: Props) {
 
   const handleAccept = async (request: FriendRequest) => {
     setRequests((prev) => prev.filter((r) => r.id !== request.id));
-    setAlert({ type: "success", message: "Richiesta accettata" });
+    showAlert("success", "Richiesta accettata");
     try {
       await acceptFriendRequest(request.id);
     } catch (err) {
       console.error("Errore accettazione richiesta:", err);
-      setAlert({ type: "error", message: "Errore nell'accettare la richiesta" });
+      showAlert("error", "Errore nell'accettare la richiesta");
     }
   };
 
   const handleReject = async (request: FriendRequest) => {
     setRequests((prev) => prev.filter((r) => r.id !== request.id));
-    setAlert({ type: "success", message: "Richiesta rifiutata" });
+    showAlert("success", "Richiesta rifiutata");
     try {
       await rejectFriendRequest(request.id);
     } catch (err) {
       console.error("Errore rifiuto richiesta:", err);
-      setAlert({ type: "error", message: "Errore nel rifiutare la richiesta" });
+      showAlert("error", "Errore nel rifiutare la richiesta");
     }
   };
 
   return (
-    <View className="flex-1 bg-gray-100 dark:bg-gray-900">
-      <Navbar scrollY={scrollY} />
-
-      <AnimatedAlert alert={alert} onClose={() => setAlert(null)} />
-
-      <Animated.ScrollView
-        onScroll={onScroll}
-        scrollEventThrottle={16}
-        contentContainerStyle={{
-          padding: 24,
-          paddingTop: NAVBAR_BASE_HEIGHT + insets.top + 24,
-          paddingBottom: 120,
-        }}
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
       >
-        <Text className="mb-4 text-2xl font-bold text-gray-900 dark:text-white">
-          Richieste di Amicizia
-        </Text>
-
+        <PaperBackdrop />
         {loading ? (
-          <ActivityIndicator size="large" color="#3B82F6" />
+          <ActivityIndicator size="large" color={t.ink} style={{ marginTop: 24 }} />
         ) : requests.length === 0 ? (
-          <View className="mt-6 rounded-xl border border-gray-200/50 bg-white/70 p-6 dark:border-white/20 dark:bg-gray-800/70">
-            <Text className="text-center text-gray-700 dark:text-gray-300">
-              Nessuna richiesta di amicizia in sospeso
-            </Text>
-          </View>
+          <EmptyNote>Nessuna richiesta di amicizia in sospeso</EmptyNote>
         ) : (
-          <View className="gap-3">
+          <View style={{ gap: 10 }}>
             {requests.map((request) => {
               const sender = request.from_user ?? request.sender;
               return (
-                <View
+                <PersonRow
                   key={request.id}
-                  className="flex-row items-center gap-3 rounded-xl border border-gray-200/50 bg-white/70 p-4 dark:border-white/20 dark:bg-gray-800/70"
+                  name={sender?.full_name || sender?.username || "Utente sconosciuto"}
+                  username={sender?.username}
+                  picture={sender?.profile_picture}
                 >
-                  <View className="h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
-                    {sender?.profile_picture ? (
-                      <Image
-                        source={{
-                          uri: sender.profile_picture.startsWith("http")
-                            ? sender.profile_picture
-                            : `${AVATAR_BASE_URL}${sender.profile_picture}`,
-                        }}
-                        style={{ width: 40, height: 40 }}
-                      />
-                    ) : (
-                      <Text className="text-lg">👤</Text>
-                    )}
-                  </View>
-                  <View className="flex-1">
-                    <Text className="font-semibold text-gray-900 dark:text-white">
-                      {sender?.full_name || sender?.username || "Utente sconosciuto"}
-                    </Text>
-                    {sender?.username && (
-                      <Text className="text-xs text-gray-500 dark:text-gray-400">
-                        @{sender.username}
-                      </Text>
-                    )}
-                  </View>
-                  <Pressable
-                    onPress={() => handleAccept(request)}
-                    className="rounded-lg bg-green-500/10 border border-green-400/30 p-2"
-                  >
-                    <Check size={16} color="#16A34A" />
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleReject(request)}
-                    className="rounded-lg bg-red-500/10 border border-red-400/30 p-2"
-                  >
-                    <X size={16} color="#DC2626" />
-                  </Pressable>
-                </View>
+                  <RoundAction icon="checkmark" tone="success" label="Accetta" onPress={() => handleAccept(request)} />
+                  <RoundAction icon="xmark" tone="danger" label="Rifiuta" onPress={() => handleReject(request)} />
+                </PersonRow>
               );
             })}
           </View>
         )}
-      </Animated.ScrollView>
+      </ScrollView>
+
     </View>
   );
 }

@@ -10,6 +10,7 @@ import {
   getSelectedCategory,
 } from "../api/todos";
 import { setAppCache, setHomeCache, setListTodosCache } from "./storage";
+import { applyPendingToHome, applyPendingToTodos, fetchSettled } from "./syncQueue";
 
 /**
  * Scarica in blocco tutto ciò che l'app userà durante la sessione (liste con
@@ -38,14 +39,20 @@ export async function prefetchAll(): Promise<void> {
   // liste, categorie, profilo (già in mano, solo da cachare). È la parte
   // che l'utente aspetta a vista, va scaricata per prima e velocemente.
   const [lists, categories] = await Promise.all([
-    fetchAllLists().catch(() => null),
-    fetchAllCategories().catch(() => null),
+    fetchSettled(() => fetchAllLists()).catch(() => null),
+    fetchSettled(() => fetchAllCategories()).catch(() => null),
   ]);
-  await Promise.all([
-    lists ? setHomeCache("lists", lists, username) : Promise.resolve(),
-    categories ? setHomeCache("categories", categories, username) : Promise.resolve(),
-    setAppCache("profile", user, username),
-  ]);
+  // Alla cache va ciò che l'utente vede davvero: i dati del server PIÙ le
+  // modifiche ancora in coda. Salvare i dati puri del server cancellava dal
+  // prossimo avvio liste e todo creati offline e non ancora sincronizzati.
+  const merged = applyPendingToHome(
+    Array.isArray(lists) ? lists : [],
+    Array.isArray(categories) ? categories : []
+  );
+  // Se un fetch è fallito, la cache esistente resta com'è (non si scrive null).
+  if (lists) setHomeCache("lists", merged.lists, username);
+  if (categories) setHomeCache("categories", merged.categories, username);
+  setAppCache("profile", user, username);
 
   // FASE 2 — tutto il resto, A CONCORRENZA LIMITATA (non `Promise.all` a
   // raffica): il backend (PythonAnywhere free tier) ha di fatto un solo
@@ -58,8 +65,13 @@ export async function prefetchAll(): Promise<void> {
   // realmente in volo insieme.
   const listDetailsTasks: Array<() => Promise<void>> = Array.isArray(lists)
     ? lists.map((list: { id: number }) => async () => {
-        const data = await fetchListDetails(list.id).catch(() => null);
-        if (data) await setListTodosCache(list.id, data);
+        const data = await fetchSettled(() => fetchListDetails(list.id)).catch(() => null);
+        if (data) {
+          setListTodosCache(list.id, {
+            ...data,
+            todos: applyPendingToTodos(list.id, data.todos ?? []),
+          });
+        }
       })
     : [];
 

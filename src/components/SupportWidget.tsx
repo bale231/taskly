@@ -1,16 +1,11 @@
-import {
-  Bot,
-  History,
-  Mail,
-  MessageSquarePlus,
-  MessageCircle,
-  Send,
-  X,
-} from "lucide-react-native";
+import { BlurView } from "expo-blur";
+import { LinearGradient } from "expo-linear-gradient";
+import { SymbolView, type SFSymbol } from "expo-symbols";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Keyboard,
+  KeyboardAvoidingView,
   Linking,
   Platform,
   Pressable,
@@ -18,24 +13,25 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 import Animated, {
   Easing,
   FadeIn,
-  interpolateColor,
   FadeOut,
+  interpolateColor,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
   withRepeat,
   withSequence,
-  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  deleteConversation,
   fetchConversation,
   fetchConversations,
   sendAIChatMessage,
@@ -45,12 +41,22 @@ import {
 import { getAIResponse } from "../data/appKnowledgeBase";
 import { useNetwork } from "../context/NetworkContext";
 import { useTheme } from "../context/ThemeContext";
+import { FONT, type Tokens } from "../design/tokens";
+import { onOpenSupport } from "../services/supportBus";
+import { getAnyAppCache } from "../services/storage";
 import GlassSurface from "./GlassSurface";
 
 interface ChatMessage {
   id: number;
   text: string;
   sender: "user" | "bot";
+  /** "HH:MM" di invio; assente per le chat ripristinate dalla cronologia. */
+  time?: string;
+}
+
+function nowTime(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 type Tab = "ai" | "contact";
@@ -64,12 +70,48 @@ const WELCOME_MESSAGE: ChatMessage = {
   sender: "bot",
 };
 
-const QUICK_SUGGESTIONS = [
-  "Come creo una lista?",
-  "Come funziona l'offline?",
-  "Come condivido una lista?",
-  "Come uso la guida?",
+const QUICK_SUGGESTIONS: { text: string; icon: SFSymbol; color: string }[] = [
+  { text: "Come creo una lista?", icon: "plus", color: "#2F5FE3" },
+  { text: "Come funziona l'offline?", icon: "icloud.slash", color: "#1E8449" },
+  { text: "Come condivido una lista?", icon: "person.2.fill", color: "#6A43D4" },
+  { text: "Come uso la guida?", icon: "questionmark", color: "#A86A00" },
 ];
+
+/** Domande di approfondimento mostrate sotto l'ultima risposta, scelte in
+ * base all'argomento e senza ripetere quelle già fatte. */
+const FOLLOW_UP_POOLS: { match: RegExp; items: string[] }[] = [
+  { match: /condivid|accesso|amic|invit/, items: ["Posso togliere l'accesso?", "Chi può modificare una lista?"] },
+  { match: /offline|connession|sincron|rete/, items: ["Quando si sincronizza?", "Cosa non posso fare offline?"] },
+  { match: /guida|tutorial/, items: ["Come riavvio la guida?", "Come uso l'assistente?"] },
+  { match: /categor/, items: ["Come sposto una lista in una categoria?", "Posso condividere una categoria?"] },
+  { match: /lista|crea|nuov/, items: ["Come cambio il colore di una lista?", "Come uso le categorie?"] },
+];
+const FOLLOW_UP_DEFAULT = ["Come condivido una lista?", "Come funziona l'offline?", "Come uso la guida?"];
+
+function followUpsFor(messages: ChatMessage[]): string[] {
+  const asked = new Set(messages.filter((m) => m.sender === "user").map((m) => m.text.trim().toLowerCase()));
+  const context = messages
+    .slice(-2)
+    .map((m) => m.text)
+    .join(" ")
+    .toLowerCase();
+  const pool = [...(FOLLOW_UP_POOLS.find((p) => p.match.test(context))?.items ?? []), ...FOLLOW_UP_DEFAULT];
+  return pool.filter((q) => !asked.has(q.toLowerCase())).slice(0, 2);
+}
+
+/** Sfera dell'assistente: gradiente viola-blu con le scintille. */
+function Orb({ size = 38, symbol = "sparkles" }: { size?: number; symbol?: SFSymbol }) {
+  return (
+    <LinearGradient
+      colors={["#9C7BFF", "#6A43D4", "#2F5FE3"]}
+      start={{ x: 0.2, y: 0 }}
+      end={{ x: 0.9, y: 1 }}
+      style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }}
+    >
+      <SymbolView name={symbol} size={size * 0.5} weight="semibold" tintColor="#FFFFFF" />
+    </LinearGradient>
+  );
+}
 
 const REQUEST_TYPE_LABEL: Record<RequestType, string> = {
   question: "Domanda",
@@ -77,31 +119,44 @@ const REQUEST_TYPE_LABEL: Record<RequestType, string> = {
   suggestion: "Suggerimento",
 };
 
+const REQUEST_TYPE_META: Record<RequestType, { short: string; icon: SFSymbol; color: string }> = {
+  question: { short: "Domanda", icon: "questionmark.circle", color: "#2F5FE3" },
+  bug: { short: "Bug", icon: "ladybug", color: "#C62F3B" },
+  suggestion: { short: "Idea", icon: "lightbulb", color: "#A86A00" },
+};
+
 const SUPPORT_EMAIL = "bale231@gmail.com";
+const PURPLE_LIGHT = { fg: "#6A43D4", bg: "#ECE5FA" };
+const PURPLE_DARK = { fg: "#B497FF", bg: "#2A2142" };
 
 let messageIdCounter = 1;
 
+/** Campo di testo/superficie neutra sopra il vetro (input, bolle, pillole). */
+function softBg(t: Tokens) {
+  return t.dark ? "rgba(255,255,255,0.08)" : "rgba(23,23,26,0.05)";
+}
+
 /**
- * Port di src/components/SupportWidget.tsx della webapp: bottone flottante +
- * pannello con due tab (Assistente AI, Contattaci). Montato solo in Home,
- * come nell'originale — non globale in App.tsx.
- *
- * Differenze dal port web: niente GSAP (non esiste in RN), le stesse
- * animazioni sono rifatte con Reanimated; il tab "Contattaci" non apre un
- * client email via `window.location.href` ma via `Linking.openURL`.
+ * Assistente (chat IA + contattaci) come sheet dal basso in vetro nativo.
+ * Si apre da openSupport() (pulsante "sparkles" nell'intestazione, vedi
+ * supportBus). Non è un <Modal>: è una View assoluta montata una volta sola
+ * in App. L'animazione dello sheet è solo translateY: il GlassSurface non
+ * deve mai avere un antenato con opacità animata (disattiva il vetro); il
+ * fade vale solo per lo sfondo scurito/sfocato dietro.
  */
 export default function SupportWidget() {
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
+  const { tokens: t } = useTheme();
   const { isOnline } = useNetwork();
   const insets = useSafeAreaInsets();
+  const { height: windowH } = useWindowDimensions();
+  const sheetH = Math.round(windowH * 0.75);
 
   const [isOpen, setIsOpen] = useState(false);
-  // Il pannello va smontato solo DOPO l'animazione di chiusura, non subito
-  // quando isOpen diventa false: altrimenti sparisce di scatto invece di
-  // sfumare via (lo stesso pattern usato da BubbleModal).
-  const [shouldRenderPanel, setShouldRenderPanel] = useState(false);
+  // Lo sheet va smontato solo DOPO l'animazione di chiusura.
+  const [shouldRender, setShouldRender] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("ai");
+  const [keyboardUp, setKeyboardUp] = useState(false);
+  const [username, setUsername] = useState<string | null>(null);
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
   const [chatInput, setChatInput] = useState("");
@@ -121,86 +176,45 @@ export default function SupportWidget() {
   const scrollRef = useRef<ScrollView>(null);
   const chatInputRef = useRef<TextInput>(null);
 
-  const panelScale = useSharedValue(0.85);
-  const panelOpacity = useSharedValue(0);
-  const buttonScale = useSharedValue(1);
-  // Material container transform (Android): il pannello si espande dal
-  // bottone FAB (basso a destra) invece di scalare dal centro come su iOS,
-  // con una curva decelerate netta e senza rimbalzo a molla.
-  const androidReveal = useSharedValue(0);
+  const translateY = useSharedValue(windowH);
+  const backdropOpacity = useSharedValue(0);
 
   useEffect(() => {
-    if (Platform.OS === "android") {
-      if (isOpen) {
-        setShouldRenderPanel(true);
-        androidReveal.value = withTiming(1, { duration: 260, easing: Easing.out(Easing.cubic) });
-        setTimeout(() => chatInputRef.current?.focus(), 260);
-      } else {
-        androidReveal.value = withTiming(
-          0,
-          { duration: 180, easing: Easing.in(Easing.cubic) },
-          (finished) => {
-            if (finished) runOnJS(setShouldRenderPanel)(false);
-          }
-        );
-      }
-      return;
-    }
-
     if (isOpen) {
-      setShouldRenderPanel(true);
-      panelOpacity.value = withTiming(1, { duration: 200 });
-      panelScale.value = withSpring(1, { damping: 16, stiffness: 220, mass: 0.7 });
-      setTimeout(() => chatInputRef.current?.focus(), 250);
-    } else {
-      panelOpacity.value = withTiming(0, { duration: 150 }, (finished) => {
-        if (finished) runOnJS(setShouldRenderPanel)(false);
-      });
-      panelScale.value = withTiming(0.85, { duration: 150 });
+      setShouldRender(true);
+      setUsername(getAnyAppCache<{ username?: string }>("profile")?.username ?? null);
+      translateY.value = windowH;
+      backdropOpacity.value = withTiming(1, { duration: 220 });
+      // Nessun rimbalzo: curva morbida che si ferma esattamente a 0.
+      translateY.value = withTiming(0, { duration: 320, easing: Easing.out(Easing.cubic) });
+      const focusTimer = setTimeout(() => chatInputRef.current?.focus(), 380);
+      return () => clearTimeout(focusTimer);
     }
-  }, [isOpen, panelOpacity, panelScale, androidReveal]);
+    backdropOpacity.value = withTiming(0, { duration: 180 });
+    translateY.value = withTiming(windowH, { duration: 180 }, (finished) => {
+      if (finished) runOnJS(setShouldRender)(false);
+    });
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
-  // Su iOS, solo lo scale/posizione sull'Animated.View esterno, che è
-  // antenato del GlassSurface: animarne l'opacità disabiliterebbe il vero
-  // Liquid Glass in modo permanente invece di renderlo solo invisibile
-  // (limite noto, vedi commento su GlassSurface.tsx). Il fade vero è sul
-  // contenuto sopra al vetro, vedi contentFadeStyle.
-  // Su Android, GlassSurface è una superficie piena (non vetro nativo), che
-  // non ha quel limite: lì l'opacità sul contenitore esterno guida il
-  // Material container transform (androidReveal) senza controindicazioni.
-  const panelStyle = useAnimatedStyle(() => {
-    if (Platform.OS === "android") {
-      return {
-        opacity: androidReveal.value,
-        transform: [
-          // L'origine dell'espansione è già ancorata in basso a destra da
-          // transformOrigin sotto: qui basta lo scale, senza offset di
-          // traslazione aggiuntivi.
-          { scale: 0.4 + androidReveal.value * 0.6 },
-        ],
-      };
-    }
-    return {
-      transform: [{ scale: panelScale.value }],
+  useEffect(() => {
+    const showEvt = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvt = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const s = Keyboard.addListener(showEvt, () => setKeyboardUp(true));
+    const h = Keyboard.addListener(hideEvt, () => setKeyboardUp(false));
+    return () => {
+      s.remove();
+      h.remove();
     };
-  });
+  }, []);
 
-  // Su Android il fade del contenuto è già coperto dall'opacity di
-  // panelStyle (il contenitore esterno lì non è vetro nativo, quindi
-  // animarne l'opacità non ha controindicazioni): qui basta restare
-  // sempre visibile, per non applicare il fade due volte.
-  const contentFadeStyle = useAnimatedStyle(() => ({
-    opacity: Platform.OS === "android" ? 1 : panelOpacity.value,
-  }));
+  // L'assistente si apre dal pulsante nell'intestazione delle schermate
+  // (vedi supportBus): qui non c'è un pulsante flottante.
+  useEffect(() => onOpenSupport(() => setIsOpen(true)), []);
 
-  const buttonStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: buttonScale.value }],
-  }));
-
-  const handleOpen = () => {
-    buttonScale.value = withSequence(withTiming(0.85, { duration: 80 }), withTiming(1, { duration: 120 }));
-    setIsOpen(true);
-  };
+  const sheetStyle = useAnimatedStyle(() => ({ transform: [{ translateY: translateY.value }] }));
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: backdropOpacity.value }));
 
   const handleClose = () => {
     Keyboard.dismiss();
@@ -212,12 +226,11 @@ export default function SupportWidget() {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
   };
 
-  const handleSendMessage = async () => {
-    const trimmed = chatInput.trim();
+  const sendText = async (text: string) => {
+    const trimmed = text.trim();
     if (!trimmed || isTyping) return;
 
-    const userMsg: ChatMessage = { id: messageIdCounter++, text: trimmed, sender: "user" };
-    appendMessage(userMsg);
+    appendMessage({ id: messageIdCounter++, text: trimmed, sender: "user", time: nowTime() });
     setChatInput("");
     setIsTyping(true);
 
@@ -228,7 +241,7 @@ export default function SupportWidget() {
     try {
       if (isOnline) {
         const response = await sendAIChatMessage(trimmed, history, conversationId);
-        appendMessage({ id: messageIdCounter++, text: response.reply, sender: "bot" });
+        appendMessage({ id: messageIdCounter++, text: response.reply, sender: "bot", time: nowTime() });
         // Il server assegna l'id al primo messaggio: da qui in poi lo si
         // rimanda, così gli scambi successivi finiscono nella stessa
         // conversazione invece di crearne una per ognuno.
@@ -243,14 +256,9 @@ export default function SupportWidget() {
     }
 
     setTimeout(() => {
-      appendMessage({ id: messageIdCounter++, text: getAIResponse(trimmed), sender: "bot" });
+      appendMessage({ id: messageIdCounter++, text: getAIResponse(trimmed), sender: "bot", time: nowTime() });
       setIsTyping(false);
     }, 300);
-  };
-
-  const handleQuickSuggestion = (text: string) => {
-    setChatInput(text);
-    setTimeout(() => handleSendMessage(), 0);
   };
 
   /** Riporta la chat allo stato iniziale, con le domande rapide di nuovo
@@ -301,6 +309,16 @@ export default function SupportWidget() {
     }
   };
 
+  const handleDeleteConversation = async (id: number) => {
+    try {
+      await deleteConversation(id);
+    } catch {
+      return; // la riga resta: l'eliminazione non è andata a buon fine
+    }
+    setConversations((prev) => prev.filter((c) => c.id !== id));
+    if (id === conversationId) handleNewChat();
+  };
+
   const handleSendContact = () => {
     const subjectLine = `[Taskly - ${REQUEST_TYPE_LABEL[requestType]}] ${subject || "Richiesta di supporto"}`;
     const body = contactMessage || "";
@@ -308,252 +326,233 @@ export default function SupportWidget() {
     Linking.openURL(mailto).catch(() => {});
   };
 
-  const showQuickSuggestions = chatMessages.length <= 2 && !isTyping;
+  const purple = t.dark ? PURPLE_DARK : PURPLE_LIGHT;
+
+  if (!shouldRender) return null;
 
   return (
-    <>
-      {!isOpen && (
-        // Niente `entering={FadeIn}` qui: anima l'opacità di questo
-        // contenitore, che è antenato del GlassSurface sotto, e ciò SPEGNE
-        // il vetro nativo invece di limitarsi a renderlo trasparente —
-        // restava solo la tinta blu piatta. Il bottone compare comunque in
-        // modo morbido grazie allo scale di buttonStyle.
-        <Animated.View
-          style={[
-            buttonStyle,
-            {
-              position: "absolute",
-              right: 16,
-              bottom: insets.bottom + 96,
-              zIndex: 50,
-            },
-          ]}
-        >
-          <Pressable
-            onPress={handleOpen}
-            accessibilityLabel="Apri assistenza"
-            style={{
-              width: 56,
-              height: 56,
-              borderRadius: 28,
-              overflow: "hidden",
-              alignItems: "center",
-              justifyContent: "center",
-              shadowColor: "#000",
-              shadowOffset: { width: 0, height: 4 },
-              shadowOpacity: 0.25,
-              shadowRadius: 8,
-              elevation: 6,
-            }}
-          >
-            {/* Vetro nativo su iOS 26+ (o BlurView <26), superficie piena
-                tema-aware su Android — stesso pattern dei bottoni flottanti
-                di ListDetailScreen: GlassSurface come sfondo assoluto, tinta
-                colorata sopra su un livello suo (così l'icona resta a piena
-                opacità invece di sbiadire insieme al colore). L'opacità
-                della tinta è la stessa degli altri bottoni: più densa e il
-                vetro sotto sparisce, rendendolo un cerchio pieno. */}
-            <GlassSurface
-              style={StyleSheet.absoluteFill}
-              colorScheme={isDark ? "dark" : "light"}
-              tint={isDark ? "dark" : "light"}
-              intensity={80}
-            />
-            <View
-              pointerEvents="none"
-              style={[StyleSheet.absoluteFill, { backgroundColor: "#3B82F6", opacity: 0.55 }]}
-            />
-            <MessageCircle size={26} color="#FFFFFF" />
-          </Pressable>
-        </Animated.View>
-      )}
+    <View style={[StyleSheet.absoluteFill, { zIndex: 50 }]} pointerEvents="box-none">
+      {/* Sfondo: blur + velo, con il fade solo qui. */}
+      <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]}>
+        <BlurView style={StyleSheet.absoluteFill} intensity={40} tint={t.dark ? "dark" : "light"} />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.25)" }]} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} accessibilityLabel="Chiudi assistente" />
+      </Animated.View>
 
-      {shouldRenderPanel && (
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={{ flex: 1, justifyContent: "flex-end" }}
+        pointerEvents="box-none"
+      >
         <Animated.View
           style={[
-            panelStyle,
+            sheetStyle,
             {
-              position: "absolute",
-              right: 16,
-              left: 16,
-              bottom: insets.bottom + 96,
-              maxWidth: 384,
-              alignSelf: "flex-end",
-              height: 480,
-              borderRadius: 20,
+              height: sheetH,
+              flexShrink: 1,
+              borderTopLeftRadius: 34,
+              borderTopRightRadius: 34,
               overflow: "hidden",
-              zIndex: 50,
               shadowColor: "#000",
-              shadowOffset: { width: 0, height: 8 },
-              shadowOpacity: 0.3,
-              shadowRadius: 16,
-              elevation: 10,
-              // Ancora l'espansione Android all'angolo basso-destra (dove
-              // sta il FAB che apre il pannello), invece che al centro.
-              transformOrigin: Platform.OS === "android" ? "bottom right" : "center",
+              shadowOffset: { width: 0, height: -6 },
+              shadowOpacity: 0.2,
+              shadowRadius: 20,
+              elevation: 12,
             },
           ]}
         >
           <GlassSurface
             style={StyleSheet.absoluteFill}
-            visible={isOpen}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
+            colorScheme={t.dark ? "dark" : "light"}
+            tint={t.dark ? "dark" : "light"}
             intensity={95}
           />
-          <Animated.View style={[{ flex: 1 }, contentFadeStyle]}>
 
-          {/* Header */}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              borderBottomWidth: 1,
-              borderBottomColor: isDark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)",
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
-                  backgroundColor: "#3B82F6",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
+          <View style={{ flex: 1, paddingBottom: keyboardUp ? 8 : insets.bottom + 4 }}>
+            {/* Maniglia */}
+            <View
+              style={{
+                width: 36,
+                height: 5,
+                borderRadius: 3,
+                alignSelf: "center",
+                marginTop: 8,
+                backgroundColor: t.bar,
+              }}
+            />
+
+            {/* Intestazione */}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 10,
+                paddingHorizontal: 18,
+                paddingTop: 12,
+                paddingBottom: 10,
+              }}
+            >
+              <Orb size={38} symbol={activeTab === "ai" ? "sparkles" : "envelope.fill"} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontFamily: FONT.black, fontSize: 18, color: t.ink, lineHeight: 22 }}>
+                  {activeTab === "ai" ? "Assistente" : "Contattaci"}
+                </Text>
                 {activeTab === "ai" ? (
-                  <Bot size={20} color="#FFFFFF" />
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                    <View
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: 3.5,
+                        backgroundColor: isOnline ? (t.dark ? "#4ADE80" : "#1E8449") : t.sub,
+                      }}
+                    />
+                    <Text
+                      style={{
+                        fontFamily: FONT.bold,
+                        fontSize: 12,
+                        color: isOnline ? (t.dark ? "#4ADE80" : "#1E8449") : t.sub,
+                      }}
+                    >
+                      {isOnline ? "online" : "offline"}
+                    </Text>
+                  </View>
                 ) : (
-                  <Mail size={20} color="#FFFFFF" />
+                  <Text style={{ fontFamily: FONT.bold, fontSize: 12, color: t.sub }}>Scrivici un messaggio</Text>
                 )}
               </View>
-              <View>
-                <Text className="text-base font-semibold text-gray-900 dark:text-white">
-                  {activeTab === "ai" ? "Assistente AI" : "Contattaci"}
-                </Text>
-                <Text className="text-xs text-gray-500 dark:text-gray-400">
-                  {activeTab === "ai" ? "Risposte immediate" : "Scrivici un messaggio"}
-                </Text>
-              </View>
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
               {activeTab === "ai" && (
                 <>
-                  <Pressable
-                    onPress={handleNewChat}
-                    hitSlop={8}
-                    className="rounded-lg p-1.5"
-                    accessibilityLabel="Nuova chat"
-                  >
-                    <MessageSquarePlus size={19} color={isDark ? "#D1D5DB" : "#374151"} />
-                  </Pressable>
-                  <Pressable
-                    onPress={handleOpenHistory}
-                    hitSlop={8}
-                    className="rounded-lg p-1.5"
-                    accessibilityLabel="Cronologia chat"
-                  >
-                    <History size={19} color={isDark ? "#D1D5DB" : "#374151"} />
-                  </Pressable>
+                  <GlassRoundButton symbol="square.and.pencil" label="Nuova chat" onPress={handleNewChat} />
+                  <GlassRoundButton symbol="clock" label="Cronologia chat" onPress={handleOpenHistory} />
                 </>
               )}
-              <Pressable onPress={handleClose} hitSlop={8} className="rounded-lg p-1.5">
-                <X size={20} color={isDark ? "#D1D5DB" : "#374151"} />
-              </Pressable>
+              <GlassRoundButton symbol="xmark" label="Chiudi" onPress={handleClose} />
             </View>
-          </View>
 
-          {/* Tabs */}
-          <View style={{ paddingHorizontal: 16, paddingTop: 10, flexDirection: "row" }}>
-            <TabSwitcher activeTab={activeTab} onChange={setActiveTab} isDark={isDark} />
-          </View>
+            {/* Tab */}
+            <View style={{ paddingHorizontal: 18, paddingBottom: 6 }}>
+              <TabSwitcher activeTab={activeTab} onChange={setActiveTab} />
+            </View>
 
-          {/* `key` sul tab attivo: senza, React riusa lo stesso albero e il
-              contenuto cambia di scatto mentre il segmented control sta
-              ancora animando. Con la key il vecchio esce e il nuovo entra
-              in dissolvenza, in sincrono con lo scorrimento del riquadro. */}
-          <Animated.View
-            key={activeTab}
-            entering={FadeIn.duration(180)}
-            style={{ flex: 1 }}
-          >
-            {activeTab === "ai" ? (
-              <ChatTab
-                messages={chatMessages}
-                input={chatInput}
-                onInputChange={setChatInput}
-                onSend={handleSendMessage}
-                isTyping={isTyping}
-                showQuickSuggestions={showQuickSuggestions}
-                onQuickSuggestion={handleQuickSuggestion}
-                scrollRef={scrollRef}
-                inputRef={chatInputRef}
-                isDark={isDark}
-              />
-            ) : (
-              <ContactTab
-                requestType={requestType}
-                onRequestTypeChange={setRequestType}
-                subject={subject}
-                onSubjectChange={setSubject}
-                message={contactMessage}
-                onMessageChange={setContactMessage}
-                onSend={handleSendContact}
-                isDark={isDark}
+            {/* `key` sul tab attivo: il vecchio contenuto esce e il nuovo
+                entra in dissolvenza, in sincrono con lo scorrimento del
+                riquadro del segmented control. */}
+            <Animated.View key={activeTab} entering={FadeIn.duration(180)} style={{ flex: 1 }}>
+              {activeTab === "ai" ? (
+                <ChatTab
+                  messages={chatMessages}
+                  input={chatInput}
+                  onInputChange={setChatInput}
+                  onSend={() => sendText(chatInput)}
+                  isTyping={isTyping}
+                  username={username}
+                  onContact={() => setActiveTab("contact")}
+                  onQuickSuggestion={sendText}
+                  scrollRef={scrollRef}
+                  inputRef={chatInputRef}
+                />
+              ) : (
+                <ContactTab
+                  requestType={requestType}
+                  onRequestTypeChange={setRequestType}
+                  subject={subject}
+                  onSubjectChange={setSubject}
+                  message={contactMessage}
+                  onMessageChange={setContactMessage}
+                  onSend={handleSendContact}
+                />
+              )}
+            </Animated.View>
+
+            {showHistory && (
+              <HistoryPanel
+                conversations={conversations}
+                isLoading={isLoadingHistory}
+                currentId={conversationId}
+                onSelect={handleSelectConversation}
+                onDelete={handleDeleteConversation}
+                onClose={() => setShowHistory(false)}
               />
             )}
-          </Animated.View>
-
-          {showHistory && (
-            <HistoryPanel
-              conversations={conversations}
-              isLoading={isLoadingHistory}
-              onSelect={handleSelectConversation}
-              onClose={() => setShowHistory(false)}
-              isDark={isDark}
-            />
-          )}
-          </Animated.View>
+          </View>
         </Animated.View>
-      )}
-    </>
+      </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+/** Bottone tondo in vetro con simbolo SF (nuova chat, cronologia, chiudi). */
+function GlassRoundButton({
+  symbol,
+  label,
+  onPress,
+  size = 36,
+}: {
+  symbol: SFSymbol;
+  label: string;
+  onPress: () => void;
+  size?: number;
+}) {
+  const { tokens: t } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityLabel={label}
+      hitSlop={4}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        overflow: "hidden",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <GlassSurface
+        style={StyleSheet.absoluteFill}
+        colorScheme={t.dark ? "dark" : "light"}
+        tint={t.dark ? "dark" : "light"}
+        intensity={70}
+        isInteractive
+      />
+      <SymbolView name={symbol} size={size * 0.44} weight="semibold" tintColor={t.ink} />
+    </Pressable>
   );
 }
 
 /**
  * Elenco delle conversazioni salvate, sovrapposto alla chat. Copre l'intero
- * pannello invece di comparire di lato: lo spazio è poco e una lista
- * affiancata renderebbe illeggibili sia i titoli sia la chat sotto.
+ * pannello (sotto l'intestazione) invece di comparire di lato: lo spazio è
+ * poco e una lista affiancata renderebbe illeggibili titoli e chat.
  */
 function HistoryPanel({
   conversations,
   isLoading,
+  currentId,
   onSelect,
+  onDelete,
   onClose,
-  isDark,
 }: {
   conversations: ConversationSummary[];
   isLoading: boolean;
+  currentId: number | null;
   onSelect: (id: number) => void;
+  onDelete: (id: number) => void;
   onClose: () => void;
-  isDark: boolean;
 }) {
+  const { tokens: t } = useTheme();
   return (
     <Animated.View
       entering={FadeIn.duration(160)}
       exiting={FadeOut.duration(120)}
       style={{
         position: "absolute",
-        top: 64,
+        top: 71,
         left: 0,
         right: 0,
         bottom: 0,
-        backgroundColor: isDark ? "#111827" : "#FFFFFF",
+        backgroundColor: t.surface,
         zIndex: 20,
       }}
     >
@@ -562,55 +561,58 @@ function HistoryPanel({
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 16,
+          paddingHorizontal: 18,
           paddingVertical: 12,
-          borderBottomWidth: 1,
-          borderBottomColor: isDark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)",
         }}
       >
-        <Text className="text-sm font-semibold text-gray-900 dark:text-white">
-          Chat salvate
-        </Text>
-        <Pressable onPress={onClose} hitSlop={8} className="rounded-lg p-1">
-          <X size={18} color={isDark ? "#D1D5DB" : "#374151"} />
-        </Pressable>
+        <Text style={{ fontFamily: FONT.black, fontSize: 17, color: t.ink }}>Chat salvate</Text>
+        <GlassRoundButton symbol="xmark" label="Chiudi cronologia" onPress={onClose} size={32} />
       </View>
 
       {isLoading ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator color="#3B82F6" />
+          <ActivityIndicator color={t.ink} />
         </View>
       ) : conversations.length === 0 ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <Text className="text-center text-sm text-gray-500 dark:text-gray-400">
-            Nessuna chat salvata. Le conversazioni si salvano automaticamente
-            quando hai effettuato l'accesso.
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 28 }}>
+          <Text style={{ fontFamily: FONT.semibold, fontSize: 14, lineHeight: 20, textAlign: "center", color: t.sub }}>
+            Nessuna chat salvata. Le conversazioni si salvano automaticamente quando hai effettuato l'accesso.
           </Text>
         </View>
       ) : (
-        <ScrollView contentContainerStyle={{ padding: 12 }}>
+        <ScrollView contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 16, gap: 8 }}>
           {conversations.map((c) => (
-            <Pressable
+            <View
               key={c.id}
-              onPress={() => onSelect(c.id)}
               style={{
-                paddingHorizontal: 12,
-                paddingVertical: 12,
-                borderRadius: 10,
-                marginBottom: 6,
-                backgroundColor: isDark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.03)",
+                flexDirection: "row",
+                alignItems: "center",
+                borderRadius: 20,
+                backgroundColor: softBg(t),
+                borderWidth: c.id === currentId ? 2 : 0,
+                borderColor: t.ink,
               }}
             >
-              <Text
-                numberOfLines={1}
-                className="text-sm font-medium text-gray-900 dark:text-white"
+              <Pressable
+                onPress={() => onSelect(c.id)}
+                style={{ flex: 1, paddingHorizontal: 16, paddingVertical: 12 }}
               >
-                {c.title || "Chat senza titolo"}
-              </Text>
-              <Text className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                {formatConversationDate(c.updated_at)}
-              </Text>
-            </Pressable>
+                <Text numberOfLines={1} style={{ fontFamily: FONT.extrabold, fontSize: 15, color: t.ink }}>
+                  {c.title || "Chat senza titolo"}
+                </Text>
+                <Text style={{ fontFamily: FONT.semibold, fontSize: 12, color: t.sub, marginTop: 1 }}>
+                  {formatConversationDate(c.updated_at)}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => onDelete(c.id)}
+                accessibilityLabel="Elimina chat"
+                hitSlop={6}
+                style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", marginRight: 4 }}
+              >
+                <SymbolView name="trash" size={17} weight="semibold" tintColor={t.danger} />
+              </Pressable>
+            </View>
           ))}
         </ScrollView>
       )}
@@ -637,25 +639,18 @@ function formatConversationDate(iso: string): string {
 }
 
 /**
- * Segmented control con thumb che trasla fisicamente da un tab all'altro,
- * stesso pattern di LoginScreen (switch Username/Email): non un fade
- * indipendente delle due label, un'unica pillola che scorre sotto quella
- * attiva, con lo sfondo che si tinge di blu e il testo che sfuma a bianco.
+ * Segmented control con thumb che trasla fisicamente da un tab all'altro:
+ * un'unica pillola (inchiostro) che scorre sotto quella attiva, con il testo
+ * che passa da `selInk` a `sub` in sincrono.
  */
-function TabSwitcher({
-  activeTab,
-  onChange,
-  isDark,
-}: {
-  activeTab: Tab;
-  onChange: (tab: Tab) => void;
-  isDark: boolean;
-}) {
+function TabSwitcher({ activeTab, onChange }: { activeTab: Tab; onChange: (tab: Tab) => void }) {
+  const { tokens: t } = useTheme();
   const [halfWidth, setHalfWidth] = useState(0);
   const progress = useSharedValue(activeTab === "contact" ? 1 : 0);
 
   useEffect(() => {
-    progress.value = withSpring(activeTab === "contact" ? 1 : 0, { damping: 16, stiffness: 180 });
+    // Niente molla: oltre 1 la pillola uscirebbe dal riquadro.
+    progress.value = withTiming(activeTab === "contact" ? 1 : 0, { duration: 240, easing: Easing.out(Easing.cubic) });
   }, [activeTab, progress]);
 
   const thumbStyle = useAnimatedStyle(() => ({
@@ -663,31 +658,21 @@ function TabSwitcher({
   }));
 
   // Il colore del testo segue la stessa progress del riquadro, invece di
-  // cambiare di scatto al tap: altrimenti per tutta la durata dello
-  // scorrimento si vedeva testo bianco su fondo trasparente (il riquadro
-  // blu non era ancora arrivato sotto) e testo grigio su fondo blu
-  // dall'altra parte.
-  const inactive = isDark ? "#9CA3AF" : "#6B7280";
-
+  // cambiare di scatto al tap.
   const aiTextStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(progress.value, [0, 1], ["#FFFFFF", inactive]),
+    color: interpolateColor(progress.value, [0, 1], [t.selInk, t.sub]),
   }));
-
   const contactTextStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(progress.value, [0, 1], [inactive, "#FFFFFF"]),
+    color: interpolateColor(progress.value, [0, 1], [t.sub, t.selInk]),
   }));
-
-  const trackBg = isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.05)";
 
   return (
     <View
       style={{
-        flex: 1,
         flexDirection: "row",
-        borderRadius: 10,
+        borderRadius: 18,
         padding: 3,
-        marginBottom: 10,
-        backgroundColor: trackBg,
+        backgroundColor: softBg(t),
       }}
     >
       <Animated.View
@@ -700,8 +685,8 @@ function TabSwitcher({
             bottom: 3,
             left: 3,
             width: halfWidth,
-            borderRadius: 8,
-            backgroundColor: "#3B82F6",
+            borderRadius: 15,
+            backgroundColor: t.selBg,
           },
         ]}
       />
@@ -710,7 +695,7 @@ function TabSwitcher({
         onLayout={(e) => setHalfWidth(e.nativeEvent.layout.width)}
         style={{ flex: 1, alignItems: "center", paddingVertical: 8 }}
       >
-        <Animated.Text style={[{ fontSize: 13, fontWeight: "600" }, aiTextStyle]}>
+        <Animated.Text style={[{ fontFamily: FONT.extrabold, fontSize: 13 }, aiTextStyle]}>
           Assistente AI
         </Animated.Text>
       </Pressable>
@@ -718,7 +703,7 @@ function TabSwitcher({
         onPress={() => onChange("contact")}
         style={{ flex: 1, alignItems: "center", paddingVertical: 8 }}
       >
-        <Animated.Text style={[{ fontSize: 13, fontWeight: "600" }, contactTextStyle]}>
+        <Animated.Text style={[{ fontFamily: FONT.extrabold, fontSize: 13 }, contactTextStyle]}>
           Contattaci
         </Animated.Text>
       </Pressable>
@@ -726,17 +711,17 @@ function TabSwitcher({
   );
 }
 
-function TypingDots() {
+function TypingDots({ color }: { color: string }) {
   return (
     <View style={{ flexDirection: "row", gap: 4, paddingVertical: 4 }}>
       {[0, 1, 2].map((i) => (
-        <TypingDot key={i} delay={i * 150} />
+        <TypingDot key={i} delay={i * 150} color={color} />
       ))}
     </View>
   );
 }
 
-function TypingDot({ delay }: { delay: number }) {
+function TypingDot({ delay, color }: { delay: number; color: string }) {
   const translateY = useSharedValue(0);
 
   useEffect(() => {
@@ -755,11 +740,7 @@ function TypingDot({ delay }: { delay: number }) {
 
   const style = useAnimatedStyle(() => ({ transform: [{ translateY: translateY.value }] }));
 
-  return (
-    <Animated.View
-      style={[style, { width: 6, height: 6, borderRadius: 3, backgroundColor: "#9CA3AF" }]}
-    />
-  );
+  return <Animated.View style={[style, { width: 6, height: 6, borderRadius: 3, backgroundColor: color }]} />;
 }
 
 function ChatTab({
@@ -768,135 +749,234 @@ function ChatTab({
   onInputChange,
   onSend,
   isTyping,
-  showQuickSuggestions,
+  username,
+  onContact,
   onQuickSuggestion,
   scrollRef,
   inputRef,
-  isDark,
 }: {
   messages: ChatMessage[];
   input: string;
   onInputChange: (v: string) => void;
   onSend: () => void;
   isTyping: boolean;
-  showQuickSuggestions: boolean;
+  username: string | null;
+  onContact: () => void;
   onQuickSuggestion: (text: string) => void;
   scrollRef: React.RefObject<ScrollView | null>;
   inputRef: React.RefObject<TextInput | null>;
-  isDark: boolean;
 }) {
+  const { tokens: t } = useTheme();
+  const botBg = t.dark ? "rgba(255,255,255,0.08)" : softBg(t);
+  const canSend = input.trim().length > 0;
+  const purple = t.dark ? PURPLE_DARK : PURPLE_LIGHT;
+  // Solo il messaggio di benvenuto: schermata d'apertura con le schede.
+  const isEmpty = messages.length <= 1 && !isTyping;
+  const last = messages[messages.length - 1];
+  const followUps = !isEmpty && !isTyping && last && last.sender === "bot" && last.id !== 0 ? followUpsFor(messages) : [];
+
   return (
     <>
       <ScrollView
         ref={scrollRef}
         style={{ flex: 1 }}
-        contentContainerStyle={{ padding: 14, gap: 10 }}
+        contentContainerStyle={{ paddingHorizontal: 18, paddingVertical: 10, gap: 10 }}
         keyboardShouldPersistTaps="handled"
       >
-        {messages.map((msg) => (
-          <Animated.View
-            key={msg.id}
-            entering={FadeIn.duration(200)}
-            style={{
-              maxWidth: "85%",
-              alignSelf: msg.sender === "user" ? "flex-end" : "flex-start",
-              borderRadius: 14,
-              paddingHorizontal: 12,
-              paddingVertical: 9,
-              backgroundColor:
-                msg.sender === "user" ? "#3B82F6" : isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)",
-            }}
-          >
+        {isEmpty ? (
+          <Animated.View entering={FadeIn.duration(220)} style={{ alignItems: "center", paddingTop: 8 }}>
+            <Orb size={72} />
             <Text
               style={{
-                color: msg.sender === "user" ? "#FFFFFF" : isDark ? "#F3F4F6" : "#111827",
-                fontSize: 14,
-                lineHeight: 20,
+                fontFamily: FONT.black,
+                fontSize: 25,
+                letterSpacing: -0.5,
+                lineHeight: 29,
+                color: t.ink,
+                textAlign: "center",
+                marginTop: 16,
               }}
             >
-              {msg.text}
+              {username ? `Ciao ${username},` : "Ciao!"}
+              {"\n"}come posso aiutarti?
             </Text>
+            <Text style={{ fontFamily: FONT.semibold, fontSize: 13.5, lineHeight: 19, color: t.sub, textAlign: "center", marginTop: 8 }}>
+              Chiedimi come usare Taskly: liste, condivisione, offline, guida.
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 22 }}>
+              {QUICK_SUGGESTIONS.map((q) => (
+                <Pressable
+                  key={q.text}
+                  onPress={() => onQuickSuggestion(q.text)}
+                  style={{
+                    width: "48%",
+                    flexGrow: 1,
+                    minHeight: 92,
+                    borderRadius: 20,
+                    padding: 12,
+                    justifyContent: "space-between",
+                    backgroundColor: softBg(t),
+                  }}
+                >
+                  <View style={{ width: 30, height: 30, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: q.color }}>
+                    <SymbolView name={q.icon} size={16} weight="bold" tintColor="#FFFFFF" />
+                  </View>
+                  <Text style={{ fontFamily: FONT.extrabold, fontSize: 13.5, lineHeight: 17, color: t.ink }}>{q.text}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Pressable onPress={onContact} hitSlop={8} style={{ marginTop: 16 }}>
+              <Text style={{ fontFamily: FONT.extrabold, fontSize: 13.5, color: t.accent }}>Serve una persona? Contattaci</Text>
+            </Pressable>
           </Animated.View>
-        ))}
+        ) : (
+          <>
+            {messages.map((msg) => {
+              const mine = msg.sender === "user";
+              return (
+                <Animated.View
+                  key={msg.id}
+                  entering={FadeIn.duration(200)}
+                  style={{
+                    maxWidth: mine ? "82%" : "92%",
+                    alignSelf: mine ? "flex-end" : "flex-start",
+                    flexDirection: "row",
+                    alignItems: "flex-end",
+                    gap: 8,
+                  }}
+                >
+                  {mine ? null : <Orb size={26} />}
+                  <View style={{ flexShrink: 1 }}>
+                    {mine ? (
+                      <LinearGradient
+                        colors={[t.accent, "#6A43D4"]}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={{
+                          borderRadius: 20,
+                          borderBottomRightRadius: 6,
+                          paddingHorizontal: 14,
+                          paddingVertical: 10,
+                        }}
+                      >
+                        <Text style={{ fontFamily: FONT.bold, color: "#FFFFFF", fontSize: 14.5, lineHeight: 20 }}>{msg.text}</Text>
+                      </LinearGradient>
+                    ) : (
+                      <View
+                        style={{
+                          borderRadius: 20,
+                          borderBottomLeftRadius: 6,
+                          paddingHorizontal: 14,
+                          paddingVertical: 10,
+                          backgroundColor: botBg,
+                        }}
+                      >
+                        <Text style={{ fontFamily: FONT.semibold, color: t.ink, fontSize: 14.5, lineHeight: 20 }}>{msg.text}</Text>
+                      </View>
+                    )}
+                    {msg.time ? (
+                      <Text
+                        style={{
+                          fontFamily: FONT.bold,
+                          fontSize: 10.5,
+                          color: t.sub,
+                          marginTop: 3,
+                          marginHorizontal: 6,
+                          alignSelf: mine ? "flex-end" : "flex-start",
+                        }}
+                      >
+                        {msg.time}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Animated.View>
+              );
+            })}
 
-        {isTyping && (
-          <Animated.View
-            entering={FadeIn.duration(150)}
-            exiting={FadeOut.duration(150)}
-            style={{
-              alignSelf: "flex-start",
-              borderRadius: 14,
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-              backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)",
-            }}
-          >
-            <TypingDots />
-          </Animated.View>
-        )}
-
-        {showQuickSuggestions && (
-          <View style={{ gap: 6, marginTop: 4 }}>
-            {QUICK_SUGGESTIONS.map((s) => (
-              <Pressable
-                key={s}
-                onPress={() => onQuickSuggestion(s)}
-                style={{
-                  borderWidth: 1,
-                  borderColor: isDark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.1)",
-                  borderRadius: 12,
-                  paddingHorizontal: 12,
-                  paddingVertical: 8,
-                }}
+            {isTyping && (
+              <Animated.View
+                entering={FadeIn.duration(150)}
+                exiting={FadeOut.duration(150)}
+                style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, alignSelf: "flex-start" }}
               >
-                <Text className="text-sm text-gray-700 dark:text-gray-300">{s}</Text>
-              </Pressable>
-            ))}
-          </View>
+                <Orb size={26} />
+                <View
+                  style={{
+                    borderRadius: 20,
+                    borderBottomLeftRadius: 6,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    backgroundColor: botBg,
+                  }}
+                >
+                  <TypingDots color={t.sub} />
+                </View>
+              </Animated.View>
+            )}
+
+            {/* Domande di approfondimento sotto l'ultima risposta. */}
+            {followUps.length > 0 && (
+              <Animated.View entering={FadeIn.duration(220)} style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginLeft: 34 }}>
+                {followUps.map((q) => (
+                  <Pressable
+                    key={q}
+                    onPress={() => onQuickSuggestion(q)}
+                    style={{ height: 34, paddingHorizontal: 14, borderRadius: 17, justifyContent: "center", backgroundColor: purple.bg }}
+                  >
+                    <Text style={{ fontFamily: FONT.extrabold, fontSize: 13, color: purple.fg }}>{q}</Text>
+                  </Pressable>
+                ))}
+              </Animated.View>
+            )}
+          </>
         )}
       </ScrollView>
 
+      {/* Composer: pillola di vetro con invio tondo */}
       <View
         style={{
+          marginHorizontal: 14,
+          marginTop: 6,
+          height: 50,
+          borderRadius: 25,
+          overflow: "hidden",
           flexDirection: "row",
           alignItems: "center",
+          paddingLeft: 18,
+          paddingRight: 6,
           gap: 8,
-          padding: 12,
-          borderTopWidth: 1,
-          borderTopColor: isDark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)",
         }}
       >
+        <GlassSurface
+          style={StyleSheet.absoluteFill}
+          colorScheme={t.dark ? "dark" : "light"}
+          tint={t.dark ? "dark" : "light"}
+          intensity={80}
+        />
         <TextInput
           ref={inputRef}
           value={input}
           onChangeText={onInputChange}
           placeholder="Scrivi un messaggio..."
-          placeholderTextColor={isDark ? "#9CA3AF" : "#9CA3AF"}
+          placeholderTextColor={t.sub}
           onSubmitEditing={onSend}
           returnKeyType="send"
-          style={{
-            flex: 1,
-            borderRadius: 12,
-            paddingHorizontal: 14,
-            paddingVertical: Platform.OS === "ios" ? 10 : 8,
-            backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)",
-            color: isDark ? "#F3F4F6" : "#111827",
-            fontSize: 14,
-          }}
+          style={{ flex: 1, fontFamily: FONT.semibold, fontSize: 15, color: t.ink, paddingVertical: 0 }}
         />
         <Pressable
           onPress={onSend}
-          disabled={!input.trim()}
+          disabled={!canSend}
+          accessibilityLabel="Invia"
           style={{
             width: 38,
             height: 38,
             borderRadius: 19,
             alignItems: "center",
             justifyContent: "center",
-            backgroundColor: input.trim() ? "#3B82F6" : isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)",
+            backgroundColor: canSend ? t.accent : softBg(t),
           }}
         >
-          <Send size={16} color={input.trim() ? "#FFFFFF" : "#9CA3AF"} />
+          <SymbolView name="arrow.up" size={17} weight="bold" tintColor={canSend ? "#FFFFFF" : t.sub} />
         </Pressable>
       </View>
     </>
@@ -911,7 +991,6 @@ function ContactTab({
   message,
   onMessageChange,
   onSend,
-  isDark,
 }: {
   requestType: RequestType;
   onRequestTypeChange: (t: RequestType) => void;
@@ -920,94 +999,111 @@ function ContactTab({
   message: string;
   onMessageChange: (v: string) => void;
   onSend: () => void;
-  isDark: boolean;
 }) {
-  const inputBg = isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)";
-  const textColor = isDark ? "#F3F4F6" : "#111827";
+  const { tokens: t } = useTheme();
+  const inputBg = softBg(t);
+  const canSend = subject.trim().length > 0 && message.trim().length > 0;
+
+  const label = (text: string) => (
+    <Text style={{ fontFamily: FONT.extrabold, fontSize: 12, color: t.sub, letterSpacing: 0.3, marginTop: 4 }}>
+      {text}
+    </Text>
+  );
 
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
-      <Text className="text-xs font-medium text-gray-500 dark:text-gray-400">Tipo di richiesta</Text>
+    <ScrollView
+      style={{ flex: 1 }}
+      contentContainerStyle={{ paddingHorizontal: 18, paddingVertical: 10, gap: 10 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      {label("Di cosa si tratta?")}
       <View style={{ flexDirection: "row", gap: 8 }}>
-        {(Object.keys(REQUEST_TYPE_LABEL) as RequestType[]).map((type) => (
-          <Pressable
-            key={type}
-            onPress={() => onRequestTypeChange(type)}
-            style={{
-              flex: 1,
-              paddingVertical: 8,
-              borderRadius: 10,
-              alignItems: "center",
-              backgroundColor: requestType === type ? "#3B82F6" : inputBg,
-            }}
-          >
-            <Text
+        {(Object.keys(REQUEST_TYPE_LABEL) as RequestType[]).map((type) => {
+          const active = requestType === type;
+          const meta = REQUEST_TYPE_META[type];
+          return (
+            <Pressable
+              key={type}
+              onPress={() => onRequestTypeChange(type)}
               style={{
-                fontSize: 12,
-                fontWeight: "600",
-                color: requestType === type ? "#FFFFFF" : isDark ? "#D1D5DB" : "#374151",
+                flex: 1,
+                borderRadius: 20,
+                paddingVertical: 12,
+                alignItems: "center",
+                gap: 8,
+                backgroundColor: inputBg,
+                borderWidth: 2.5,
+                borderColor: active ? t.ink : "transparent",
               }}
             >
-              {REQUEST_TYPE_LABEL[type]}
-            </Text>
-          </Pressable>
-        ))}
+              <View style={{ width: 34, height: 34, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: meta.color }}>
+                <SymbolView name={meta.icon} size={18} weight="semibold" tintColor="#FFFFFF" />
+              </View>
+              <Text style={{ fontFamily: FONT.extrabold, fontSize: 12.5, color: t.ink }} numberOfLines={1}>
+                {meta.short}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
-      <Text className="mt-2 text-xs font-medium text-gray-500 dark:text-gray-400">Oggetto</Text>
+      {label("Oggetto")}
       <TextInput
         value={subject}
         onChangeText={onSubjectChange}
         placeholder="Oggetto del messaggio"
-        placeholderTextColor="#9CA3AF"
+        placeholderTextColor={t.sub}
         style={{
-          borderRadius: 10,
-          paddingHorizontal: 12,
-          paddingVertical: 9,
+          borderRadius: 18,
+          paddingHorizontal: 16,
+          paddingVertical: 12,
           backgroundColor: inputBg,
-          color: textColor,
-          fontSize: 14,
+          color: t.ink,
+          fontFamily: FONT.semibold,
+          fontSize: 15,
         }}
       />
 
-      <Text className="mt-2 text-xs font-medium text-gray-500 dark:text-gray-400">Messaggio</Text>
+      {label("Messaggio")}
       <TextInput
         value={message}
         onChangeText={onMessageChange}
         placeholder="Descrivi la tua richiesta..."
-        placeholderTextColor="#9CA3AF"
+        placeholderTextColor={t.sub}
         multiline
         numberOfLines={4}
         style={{
-          borderRadius: 10,
-          paddingHorizontal: 12,
-          paddingVertical: 9,
+          borderRadius: 18,
+          paddingHorizontal: 16,
+          paddingVertical: 12,
           backgroundColor: inputBg,
-          color: textColor,
-          fontSize: 14,
-          minHeight: 90,
+          color: t.ink,
+          fontFamily: FONT.semibold,
+          fontSize: 15,
+          minHeight: 100,
           textAlignVertical: "top",
         }}
       />
 
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: 4, marginTop: 2 }}>
+        <SymbolView name="clock" size={14} weight="semibold" tintColor={t.sub} />
+        <Text style={{ fontFamily: FONT.bold, fontSize: 12, color: t.sub }}>Rispondiamo di solito entro un giorno</Text>
+      </View>
+
       <Pressable
         onPress={onSend}
-        disabled={!subject.trim() || !message.trim()}
+        disabled={!canSend}
         style={{
           marginTop: 8,
-          borderRadius: 12,
-          paddingVertical: 12,
+          height: 50,
+          borderRadius: 25,
           alignItems: "center",
-          backgroundColor: subject.trim() && message.trim() ? "#3B82F6" : inputBg,
+          justifyContent: "center",
+          backgroundColor: canSend ? t.selBg : inputBg,
         }}
       >
-        <Text
-          style={{
-            fontWeight: "600",
-            color: subject.trim() && message.trim() ? "#FFFFFF" : "#9CA3AF",
-          }}
-        >
-          Invia richiesta
+        <Text style={{ fontFamily: FONT.extrabold, fontSize: 16, color: canSend ? t.selInk : t.sub }}>
+          Invia messaggio
         </Text>
       </Pressable>
     </ScrollView>

@@ -1,29 +1,19 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { BottomSheetModal, BottomSheetScrollView } from "@gorhom/bottom-sheet";
-import {
-  ArrowLeft,
-  ArrowRightLeft,
-  ArrowUp,
-  CheckSquare,
-  GripVertical,
-  ListFilter,
-  Pencil,
-  Plus,
-  Search,
-  Square,
-  Trash,
-  Users,
-  X,
-} from "lucide-react-native";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as Clipboard from "expo-clipboard";
+import { Button as NativeButton, ContextMenu, Divider, Host, RNHostView } from "@expo/ui/swift-ui";
+import { SymbolView } from "expo-symbols";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Dimensions,
   Keyboard,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
   type GestureResponderEvent,
 } from "react-native";
 import DraggableFlatList from "react-native-draggable-flatlist";
@@ -31,9 +21,12 @@ import type { FlatList as GHFlatList } from "react-native-gesture-handler";
 import Animated, {
   FadeIn,
   FadeInDown,
-  FadeOut,
-  FadeOutUp,
+  SlideInDown,
+  SlideOutDown,
   useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -48,19 +41,23 @@ import {
 import { getListShares } from "../api/sharing";
 import AnimatedCheckbox from "../components/AnimatedCheckbox";
 import BubbleModal from "../components/BubbleModal";
+import { DialogButtons, DialogCard, DialogInput, DialogTitle } from "../components/Dialog";
+import { confirmDestructive } from "../services/confirm";
 import DraggableTodoRow from "../components/DraggableTodoRow";
-import BubbleTapEffect, { type BubbleTapEffectRef } from "../components/BubbleTapEffect";
 import GlassSurface from "../components/GlassSurface";
-import { GlassBottomSheetBackdrop, GlassBottomSheetBackground } from "../components/GlassBottomSheet";
 import MarqueeText from "../components/MarqueeText";
 import MoveTodoModal from "../components/MoveTodoModal";
+import PaperBackdrop from "../components/PaperBackdrop";
 import ParticleBurst, { type ParticleBurstRef } from "../components/ParticleBurst";
+import ShareListModal from "../components/ShareListModal";
 import SwipeableRow from "../components/SwipeableRow";
 import TodoRowSkeleton from "../components/TodoRowSkeleton";
 import { useAlert } from "../context/AlertContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTour } from "../context/TourContext";
+import { FONT, listPalette, type Tokens } from "../design/tokens";
 import { useTourTarget } from "../hooks/useTourTarget";
+import TourTargetView from "../components/TourTargetView";
 import type { RootStackParamList } from "../navigation/types";
 import {
   enqueueCreateTodo,
@@ -70,6 +67,8 @@ import {
   nextTempId,
   onTempIdResolved,
   processQueue,
+  applyPendingToTodos,
+  fetchSettled,
 } from "../services/syncQueue";
 import { withNetworkPriority } from "../services/prefetch";
 import {
@@ -111,6 +110,19 @@ const IMMEDIATE_RENDER_THRESHOLD = 40;
  * todo in modifica. */
 const MARQUEE_ROW_LIMIT = 15;
 
+/** Ingresso a cascata delle prime righe: solo traslazione, mai opacità (un
+ * antenato con opacità animata spegnerebbe il Liquid Glass della riga). */
+const rowEntering = (index: number) => () => {
+  "worklet";
+  return {
+    initialValues: { transform: [{ translateY: 16 }] },
+    animations: { transform: [{ translateY: withDelay(index * 40, withTiming(0, { duration: 320 })) }] },
+  };
+};
+
+/** Per quanto resta visibile «Annulla» dopo aver eliminato una ToDo. */
+const UNDO_MS = 5000;
+
 /** Quanto bisogna aver scrollato prima che compaia la freccia "torna in
  * cima": circa due schermate, così non spunta al primo movimento. Sparisce
  * a metà soglia (isteresi), per non lampeggiare oscillando attorno al
@@ -139,28 +151,103 @@ function buildSortedTodos(data: ListDetailsResponse): Todo[] {
   return sortTodos(todosWithIndex, effectiveSortOf(data));
 }
 
-const HEADER_BG: Record<string, string> = {
-  blue: "bg-blue-50 dark:bg-blue-950",
-  green: "bg-green-50 dark:bg-green-950",
-  yellow: "bg-yellow-50 dark:bg-yellow-950",
-  red: "bg-red-50 dark:bg-red-950",
-  purple: "bg-purple-50 dark:bg-purple-950",
-};
+/**
+ * Testata della lista: card tinta col colore della lista, contatore grande,
+ * barra di avanzamento animata e un cerchio di Liquid Glass con la
+ * percentuale. Il vetro non ha mai un antenato con opacità animata (Fabric
+ * spegnerebbe l'effetto): le animazioni d'ingresso stanno solo sui testi.
+ */
+function ListHero({
+  t,
+  pal,
+  done,
+  total,
+  pct,
+  sharedWith,
+}: {
+  t: Tokens;
+  pal: { tint: string; dot: string; tile: string };
+  done: number;
+  total: number;
+  pct: number;
+  sharedWith: string[];
+}) {
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    progress.value = withTiming(pct / 100, { duration: 650 });
+  }, [pct, progress]);
+  const barStyle = useAnimatedStyle(() => ({ width: `${progress.value * 100}%` }));
+  const allDone = total > 0 && done === total;
+  const scheme = t.dark ? "dark" : "light";
 
-/** Colore del vetro del bottone "+": tintColor nativo di GlassSurface
- * (non può leggere una className Tailwind, serve l'hex diretto). */
-const ADD_BUTTON_HEX: Record<string, string> = {
-  blue: "#2563EB",
-  green: "#16A34A",
-  yellow: "#EAB308",
-  red: "#DC2626",
-  purple: "#9333EA",
-};
+  return (
+    <View
+      style={{
+        marginBottom: 16,
+        borderRadius: 28,
+        padding: 18,
+        backgroundColor: pal.tile,
+        borderWidth: 1,
+        borderColor: t.line,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Animated.View entering={FadeInDown.duration(340)} style={{ flex: 1 }}>
+          <Text style={{ fontFamily: FONT.black, fontSize: 40, lineHeight: 46, color: t.ink }}>
+            {total === 0 ? "—" : `${done}/${total}`}
+          </Text>
+          <Text style={{ fontFamily: FONT.bold, fontSize: 15, color: t.tileSub }}>
+            {total === 0 ? "Nessuna ToDo, aggiungine una" : allDone ? "Tutto fatto, bravo!" : "ToDo fatte"}
+          </Text>
+        </Animated.View>
+        <View style={{ width: 68, height: 68, borderRadius: 34, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
+          <GlassSurface
+            style={StyleSheet.absoluteFill}
+            colorScheme={scheme}
+            tint={scheme}
+            tintColor={pal.dot + "33"}
+            intensity={70}
+          />
+          <Text style={{ fontFamily: FONT.black, fontSize: 19, color: pal.dot }}>{pct}%</Text>
+        </View>
+      </View>
+
+      <View style={{ marginTop: 16, height: 8, borderRadius: 4, backgroundColor: t.bar, overflow: "hidden" }}>
+        <Animated.View style={[{ height: 8, borderRadius: 4, backgroundColor: pal.dot }, barStyle]} />
+      </View>
+
+      {sharedWith.length > 0 && (
+        <View
+          style={{
+            marginTop: 14,
+            alignSelf: "flex-start",
+            maxWidth: "100%",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            height: 32,
+            paddingHorizontal: 12,
+            borderRadius: 16,
+            overflow: "hidden",
+          }}
+        >
+          <GlassSurface style={StyleSheet.absoluteFill} colorScheme={scheme} tint={scheme} intensity={70} />
+          <SymbolView name="person.2.fill" size={14} tintColor={pal.dot} />
+          <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: FONT.bold, fontSize: 13, color: t.ink }}>
+            Condivisa con {sharedWith.join(", ")}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
 
 interface TodoRowProps {
   todo: Todo;
   editMode: boolean;
   isShared: boolean;
+  /** Colore della lista: tinge la pillola della quantità. */
+  color: string;
   selected: boolean;
   canDrag: boolean;
   isActive: boolean;
@@ -175,20 +262,21 @@ interface TodoRowProps {
   onEdit: (todo: Todo) => void;
   onDelete: (todoId: number) => void;
   onMove: (todo: Todo) => void;
-  onConfirmNeeded: (confirm: { title: string; message: string; onConfirm: () => void }) => void;
+  onDuplicate: (todo: Todo) => void;
+  onMoveTop: (todo: Todo) => void;
+  onCopy: (todo: Todo) => void;
 }
 
 /**
- * Riga estratta come componente a parte (memoizzato) perché con FlatList
- * `renderItem` deve restare stabile: prima era inline dentro il `.map()`
- * di una ScrollView, che montava tutti i todo insieme (anche 90+) e faceva
- * ripartire animazioni di layout/fade su ognuno ad ogni cambio di editMode,
- * causando il lag di diversi secondi.
+ * Riga estratta come componente a parte (memoizzato): con FlatList
+ * `renderItem` deve restare stabile, altrimenti ogni cambio di stato
+ * ri-renderizza tutte le righe montate (liste da 90+ todo = lag di secondi).
  */
 const TodoRow = memo(function TodoRow({
   todo,
   editMode,
   isShared,
+  color,
   selected,
   canDrag,
   isActive,
@@ -200,100 +288,188 @@ const TodoRow = memo(function TodoRow({
   onEdit,
   onDelete,
   onMove,
-  onConfirmNeeded,
+  onDuplicate,
+  onMoveTop,
+  onCopy,
 }: TodoRowProps) {
+  const { tokens: t } = useTheme();
+  const rowRef = useRef<View>(null);
+  const { width: winW } = useWindowDimensions();
+  // Larghezza della riga: schermo meno il padding della lista (20 per lato).
+  // Serve esplicita perché il contenuto RN dentro il menu nativo non può
+  // prenderla dal genitore.
+  const rowW = winW - 40;
+  // Il menu nativo chiude con la sua animazione: le azioni che aprono altro
+  // (modifica, sposta) partono un attimo dopo per non sovrapporsi.
+  const later = (fn: () => void) => () => setTimeout(fn, 180);
+  const toggleFromMenu = () =>
+    rowRef.current?.measureInWindow((x, y, width, height) => {
+      // La coriandolata parte dalla checkbox della riga.
+      const fake = { nativeEvent: { pageX: x + 40, pageY: y + height / 2 } } as unknown as GestureResponderEvent;
+      onToggle(todo.id, fake);
+    });
+  const { tile: pill, dot } = listPalette(t, color);
   return (
     <DraggableTodoRow isActive={isActive}>
+      <TourTargetView targetId="list-first-row" enabled={index === 0}>
       <SwipeableRow
         disabled={editMode}
-        onConfirmNeeded={onConfirmNeeded}
-        leftAction={{
-          icon: <Pencil size={20} color="#FFFFFF" />,
-          backgroundClassName: "bg-yellow-400",
-          onTrigger: () => onEdit(todo),
-        }}
-        rightAction={{
-          icon: <Trash size={20} color="#FFFFFF" />,
-          backgroundClassName: "bg-red-500",
-          onTrigger: () => onDelete(todo.id),
-          confirm: {
-            title: "Elimina Todo",
-            message: `Sei sicuro di voler eliminare "${todo.title}"?`,
+        leftActions={[
+          {
+            key: "toggle",
+            symbol: todo.completed ? "arrow.uturn.backward" : "checkmark",
+            tint: t.success,
+            label: todo.completed ? "Riapri" : "Completa",
+            onTrigger: (event) => onToggle(todo.id, event),
           },
-        }}
+        ]}
+        rightActions={[
+          { key: "edit", symbol: "pencil", tint: t.warning, label: "Modifica", onTrigger: () => onEdit(todo) },
+          { key: "move", symbol: "arrow.left.arrow.right", tint: t.accent, label: "Sposta", onTrigger: () => onMove(todo) },
+          { key: "delete", symbol: "trash", tint: t.danger, label: "Elimina", onTrigger: () => onDelete(todo.id) },
+        ]}
       >
-        <View className="flex-row items-center rounded-xl border border-gray-200/50 bg-white/70 px-5 py-4 dark:border-white/20 dark:bg-gray-800/70">
-          <View className="mr-4">
+        <Host
+          matchContents={{ horizontal: false, vertical: true }}
+          style={{ width: rowW }}
+          colorScheme={t.dark ? "dark" : "light"}
+        >
+          <ContextMenu>
+            <ContextMenu.Items>
+              <NativeButton
+                label={todo.completed ? "Riapri" : "Segna completata"}
+                systemImage={todo.completed ? "arrow.uturn.backward" : "checkmark.circle"}
+                onPress={toggleFromMenu}
+              />
+              <NativeButton label="Modifica" systemImage="pencil" onPress={later(() => onEdit(todo))} />
+              <NativeButton label="Sposta in…" systemImage="arrow.left.arrow.right" onPress={later(() => onMove(todo))} />
+              <NativeButton label="Duplica" systemImage="plus.square.on.square" onPress={() => onDuplicate(todo)} />
+              {canDrag && index > 0 ? (
+                <NativeButton label="Porta in cima" systemImage="arrow.up.to.line" onPress={() => onMoveTop(todo)} />
+              ) : null}
+              <NativeButton label="Copia testo" systemImage="doc.on.doc" onPress={() => onCopy(todo)} />
+              <Divider />
+              <NativeButton label="Elimina" systemImage="trash" role="destructive" onPress={() => onDelete(todo.id)} />
+            </ContextMenu.Items>
+            <ContextMenu.Trigger>
+              <RNHostView matchContents>
+        <View ref={rowRef} collapsable={false} style={{ width: rowW }}>
+        <Animated.View
+          entering={index < 10 ? rowEntering(index) : undefined}
+          style={{
+            borderRadius: 22,
+            overflow: "hidden",
+            // Android: carta piatta con ombra morbida; iOS: Liquid Glass.
+            backgroundColor: Platform.OS === "ios" ? undefined : t.surface,
+            elevation: Platform.OS === "ios" ? 0 : 1,
+          }}
+        >
+          {Platform.OS === "ios" && (
+            <GlassSurface
+              style={StyleSheet.absoluteFill}
+              colorScheme={t.dark ? "dark" : "light"}
+              tint={t.dark ? "dark" : "light"}
+              tintColor={dot + "1A"}
+              intensity={70}
+            />
+          )}
+          <View style={{ flexDirection: "row", alignItems: "center", minHeight: 60, paddingHorizontal: 16, paddingVertical: 10 }}>
+          <View style={{ marginRight: 14 }}>
             <AnimatedCheckbox
               size={26}
               checked={todo.completed}
-              checkedColor="#16A34A"
-              uncheckedColor="#BFBFC0"
-              settledColor="#9CA3AF"
+              checkedColor={t.accent}
+              uncheckedColor={t.sub}
+              settledColor={t.accent}
               onPress={(event) => onToggle(todo.id, event)}
               editMode={editMode}
               editChecked={selected}
-              editCheckedColor="#2563EB"
-              editUncheckedColor="#9CA3AF"
+              editCheckedColor={t.accent}
+              editUncheckedColor={t.sub}
               onEditPress={() => onToggleSelect(todo.id)}
               flipDelay={Math.min(index * 15, 300)}
             />
           </View>
 
-          <View className="flex-1">
+          <View style={{ flex: 1 }}>
             <MarqueeText
-              className={`text-xl font-semibold ${
-                todo.completed ? "text-gray-400 line-through" : "text-gray-900 dark:text-white"
-              }`}
+              style={{
+                fontFamily: FONT.bold,
+                fontSize: 17,
+                color: todo.completed ? t.sub : t.ink,
+                textDecorationLine: todo.completed ? "line-through" : "none",
+              }}
               highlight={searchQuery}
               interactive={index < MARQUEE_ROW_LIMIT}
             >
               {todo.title}
             </MarqueeText>
-            {todo.description && (
-              <Text
-                numberOfLines={2}
-                className="mt-1 text-sm text-gray-500 dark:text-gray-400"
-              >
+            {todo.description ? (
+              <Text numberOfLines={2} style={{ marginTop: 2, fontFamily: FONT.medium, fontSize: 13.5, color: t.sub }}>
                 {todo.description}
               </Text>
-            )}
-            {isShared && todo.created_by && (
-              <Text className="mt-1 text-xs text-purple-600 dark:text-purple-400">
+            ) : null}
+            {isShared && todo.created_by ? (
+              <Text style={{ marginTop: 2, fontFamily: FONT.bold, fontSize: 12, color: t.dark ? "#B497FF" : "#6A43D4" }}>
                 Aggiunta da {todo.created_by.full_name}
               </Text>
-            )}
+            ) : null}
           </View>
 
-          {todo.quantity && todo.unit && (
-            <View className="ml-2 rounded-full bg-blue-500/20 px-3 py-1">
-              <Text className="text-sm font-medium text-blue-700 dark:text-blue-300">
+          {todo.quantity && todo.unit ? (
+            <View
+              style={{
+                marginLeft: 8,
+                height: 26,
+                paddingHorizontal: 10,
+                borderRadius: 13,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: pill,
+              }}
+            >
+              <Text style={{ fontFamily: FONT.extrabold, fontSize: 13, color: dot }}>
                 {todo.quantity} {todo.unit}
               </Text>
             </View>
-          )}
+          ) : null}
 
-          {canDrag && !editMode && (
-            <Pressable onLongPress={onDrag} disabled={isActive} className="ml-2 p-1.5">
-              <GripVertical size={18} color="#9CA3AF" />
-            </Pressable>
-          )}
+          {canDrag && !editMode ? (
+            <TourTargetView targetId="list-first-handle" enabled={index === 0}>
+              <Pressable onLongPress={onDrag} disabled={isActive} style={{ marginLeft: 6, padding: 6 }}>
+                <SymbolView name="line.3.horizontal" size={18} weight="bold" tintColor={t.sub} />
+              </Pressable>
+            </TourTargetView>
+          ) : null}
 
-          {editMode && (
-            <View className="ml-2 flex-row gap-2">
-              <Pressable onPress={() => onMove(todo)} className="rounded bg-purple-500/20 p-1.5">
-                <ArrowRightLeft size={16} color="#7C3AED" />
-              </Pressable>
-              <Pressable onPress={() => onEdit(todo)} className="rounded bg-blue-500/20 p-1.5">
-                <Pencil size={16} color="#2563EB" />
-              </Pressable>
-              <Pressable onPress={() => onDelete(todo.id)} className="rounded bg-red-500/20 p-1.5">
-                <Trash size={16} color="#DC2626" />
-              </Pressable>
+          {editMode ? (
+            <View style={{ marginLeft: 8, flexDirection: "row", gap: 8 }}>
+              {(
+                [
+                  ["arrow.left.arrow.right", t.accent, () => onMove(todo)],
+                  ["pencil", t.ink, () => onEdit(todo)],
+                  ["trash", t.danger, () => onDelete(todo.id)],
+                ] as const
+              ).map(([icon, color, press]) => (
+                <Pressable
+                  key={icon}
+                  onPress={press}
+                  style={{ width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: color + "22" }}
+                >
+                  <SymbolView name={icon} size={15} weight="bold" tintColor={color} />
+                </Pressable>
+              ))}
             </View>
-          )}
+          ) : null}
+          </View>
+        </Animated.View>
         </View>
+              </RNHostView>
+            </ContextMenu.Trigger>
+          </ContextMenu>
+        </Host>
       </SwipeableRow>
+      </TourTargetView>
     </DraggableTodoRow>
   );
 }, areRowPropsEqual);
@@ -317,6 +493,7 @@ function areRowPropsEqual(prev: TodoRowProps, next: TodoRowProps): boolean {
     prev.todo.created_by?.full_name === next.todo.created_by?.full_name &&
     prev.editMode === next.editMode &&
     prev.isShared === next.isShared &&
+    prev.color === next.color &&
     prev.selected === next.selected &&
     prev.canDrag === next.canDrag &&
     prev.isActive === next.isActive &&
@@ -328,7 +505,9 @@ function areRowPropsEqual(prev: TodoRowProps, next: TodoRowProps): boolean {
     prev.onEdit === next.onEdit &&
     prev.onDelete === next.onDelete &&
     prev.onMove === next.onMove &&
-    prev.onConfirmNeeded === next.onConfirmNeeded
+    prev.onDuplicate === next.onDuplicate &&
+    prev.onMoveTop === next.onMoveTop &&
+    prev.onCopy === next.onCopy
   );
 }
 
@@ -379,8 +558,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   // 0 come falsy e mostrerebbe 5 skeleton finti per una lista vuota.
   const skeletonCount = todosCount ?? 5;
   const insets = useSafeAreaInsets();
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
+  const { tokens: t } = useTheme();
   const { showAlert } = useAlert();
   const { startTour } = useTour();
   const todoInputTarget = useTourTarget("todo-input-field");
@@ -415,9 +593,13 @@ export default function ListDetailScreen({ route, navigation }: Props) {
       ? buildSortedTodos(initialCache)
       : initialCache.todos;
   });
+  const todosRef = useRef<Todo[]>(todos);
+  todosRef.current = todos;
   const [listName, setListName] = useState(initialCache?.name ?? "");
   const [listColor, setListColor] = useState(initialCache?.color || "blue");
   const [isShared, setIsShared] = useState(initialCache?.is_shared || false);
+  const [isOwner, setIsOwner] = useState(initialCache?.is_owner !== false);
+  const [showShare, setShowShare] = useState(false);
   const [sharedWith, setSharedWith] = useState<Array<{ full_name: string }>>([]);
   const [isLoading, setIsLoading] = useState(!initialCache);
 
@@ -426,22 +608,17 @@ export default function ListDetailScreen({ route, navigation }: Props) {
       ? initialCache.sort_order
       : "created"
   );
-  const sortMenuRef = useRef<BottomSheetModal>(null);
 
   const [editMode, setEditMode] = useState(false);
-  const editBubbleRef = useRef<BubbleTapEffectRef>(null);
   const particleBurstRef = useRef<ParticleBurstRef>(null);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [showBulkConfirm, setShowBulkConfirm] = useState(false);
 
-  // Conferma condivisa per lo swipe-to-delete: un'unica modale invece di
-  // una per riga (vedi commento in SwipeableRow.tsx sul lag causato da
-  // <Modal> nativi multipli montati insieme in una FlatList).
-  const [rowConfirm, setRowConfirm] = useState<{
-    title: string;
-    message: string;
-    onConfirm: () => void;
-  } | null>(null);
+  // Eliminazione con «Annulla»: la ToDo sparisce subito dalla lista, ma la
+  // cancellazione vera (coda offline + API) parte solo allo scadere del
+  // timer. `pendingDelete` tiene ciò che serve per rimetterla al suo posto.
+  const [pendingDelete, setPendingDelete] = useState<{ todo: Todo; index: number } | null>(null);
+  const pendingDeleteRef = useRef<{ todo: Todo; index: number } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(!!initialSearch);
   const [searchQuery, setSearchQuery] = useState(initialSearch ?? "");
@@ -504,13 +681,26 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   // aggiornamento gira dietro le quinte senza far ricomparire lo skeleton.
   const fetchTodos = useCallback(
     async (silent = false) => {
+      // Lista appena creata in locale (ID temporaneo, negativo): il server
+      // non la conosce ancora, quindi non c'è nulla da scaricare. Quando la
+      // creazione viene confermata l'ID cambia e questa funzione riparte.
+      if (listId < 0) {
+        setIsLoading(false);
+        return;
+      }
       if (!silent) setIsLoading(true);
       try {
         // Priorità sul prefetch in background: senza, questa richiesta —
         // quella che l'utente sta aspettando a vista — può accodarsi dietro
         // le richieste di prefetch verso lo stesso backend a worker singolo.
-        const data = await withNetworkPriority(() => fetchListDetails(listId));
-        if (!data) return;
+        const fetched = await fetchSettled(() =>
+          withNetworkPriority(() => fetchListDetails(listId))
+        );
+        if (!fetched) return;
+        // Riapplica ciò che è ancora in coda (todo aggiunti/spuntati/
+        // eliminati offline): il server non li conosce ancora e li
+        // cancellerebbe dallo schermo.
+        const data = { ...fetched, todos: applyPendingToTodos(listId, fetched.todos ?? []) };
 
         setSortOption(effectiveSortOf(data));
         // Il refetch silenzioso all'apertura di solito riporta esattamente
@@ -526,6 +716,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         setListName(data.name);
         setListColor(data.color || "blue");
         setIsShared(data.is_shared || false);
+        setIsOwner(data.is_owner !== false);
         setListTodosCache(listId, data);
 
         getListShares(listId)
@@ -621,16 +812,15 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchTodos, listId]);
 
-  // Guida contestuale "todoCreate": parte quando l'utente apre una lista
-  // ancora vuota, il momento naturale per spiegare come aggiungere il primo
-  // todo (il context la ignora silenziosamente se già completata/saltata in
-  // passato). Il ritardo lascia che lo skeleton/caricamento si assesti.
+  // Guida contestuale "todoCreate": parte alla prima lista aperta (il
+  // context la ignora silenziosamente se già completata/saltata in passato).
+  // Il ritardo lascia che lo skeleton/caricamento si assesti.
   useEffect(() => {
-    if (isLoading || todos.length > 0) return;
-    const timer = setTimeout(() => startTour("todoCreate"), 400);
+    if (isLoading) return;
+    const timer = setTimeout(() => startTour("todoCreate"), 600);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isLoading, todos.length]);
+  }, [isLoading]);
 
   // Un todo creato offline vive con un ID temporaneo (negativo) finché la
   // sua `create` in coda non viene confermata dal server: quando succede,
@@ -639,13 +829,17 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   // ID che il backend non conosce.
   useEffect(() => {
     return onTempIdResolved((tempId, realId) => {
+      // La lista stessa, creata in locale, ha ottenuto il suo ID reale:
+      // aggiorna il parametro della rotta così le chiamate successive
+      // (fetch, riordino, ordinamento) usano quello giusto.
+      if (tempId === listId) navigation.setParams({ listId: realId });
       setTodos((prev) => {
         const updated = prev.map((t) => (t.id === tempId ? { ...t, id: realId } : t));
         updateListTodosCacheTodos(listId, updated);
         return updated;
       });
     });
-  }, [listId]);
+  }, [listId, navigation]);
 
   // useCallback con identità stabile: passati come prop a TodoRow (memo())
   // dentro il renderItem della FlatList, un'identità che cambia ad ogni
@@ -678,23 +872,50 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     [listId, sortOption]
   );
 
+  const commitPendingDelete = useCallback(() => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = null;
+    const pending = pendingDeleteRef.current;
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+    if (pending) enqueueDeleteTodo(pending.todo.id).then(processQueue);
+  }, []);
+
   const handleDelete = useCallback(
     (todoId: number) => {
+      // Una nuova eliminazione conferma subito la precedente.
+      commitPendingDelete();
       playDeleteFeedback();
-      // L'eliminazione parte quasi sempre da uno swipe (nessun punto di tap
-      // preciso disponibile) o dal bottone edit-mode: le particelle esplodono
-      // dal centro schermo invece che da una coordinata specifica del gesto.
-      const { width, height } = Dimensions.get("window");
-      particleBurstRef.current?.trigger(width / 2, height / 2, "#DC2626");
-      setTodos((prev) => {
-        const updated = prev.filter((t) => t.id !== todoId);
-        updateListTodosCacheTodos(listId, updated);
-        return updated;
-      });
-      enqueueDeleteTodo(todoId).then(processQueue);
+      const current = todosRef.current;
+      const index = current.findIndex((t) => t.id === todoId);
+      if (index === -1) return;
+      const todo = current[index];
+      const updated = current.filter((t) => t.id !== todoId);
+      updateListTodosCacheTodos(listId, updated);
+      setTodos(updated);
+      pendingDeleteRef.current = { todo, index };
+      setPendingDelete({ todo, index });
+      undoTimerRef.current = setTimeout(commitPendingDelete, UNDO_MS);
     },
-    [listId]
+    [listId, commitPendingDelete]
   );
+
+  const handleUndoDelete = useCallback(() => {
+    const pending = pendingDeleteRef.current;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = null;
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+    if (!pending) return;
+    const restored = [...todosRef.current];
+    restored.splice(Math.min(pending.index, restored.length), 0, pending.todo);
+    updateListTodosCacheTodos(listId, restored);
+    setTodos(restored);
+    playTodoUncompleteFeedback();
+  }, [listId]);
+
+  // Uscendo dalla schermata la cancellazione in sospeso va confermata, non persa.
+  useEffect(() => () => commitPendingDelete(), [commitPendingDelete]);
 
   const handleToggleSelect = useCallback((todoId: number) => {
     setSelectedIds((ids) => (ids.includes(todoId) ? ids.filter((i) => i !== todoId) : [...ids, todoId]));
@@ -706,6 +927,61 @@ export default function ListDetailScreen({ route, navigation }: Props) {
       openMoveModal();
     },
     [openMoveModal]
+  );
+
+
+  // --- Azioni del menu nativo (pressione lunga su una ToDo) ---
+  const handleDuplicateTodo = useCallback(
+    async (todo: Todo) => {
+      const tempId = await nextTempId();
+      const copy: Todo = {
+        id: tempId,
+        title: todo.title,
+        completed: false,
+        quantity: todo.quantity,
+        unit: todo.unit,
+        description: todo.description,
+        _originalIndex: -1,
+      };
+      setTodos((prev) => {
+        const shifted = prev.map((x) => ({ ...x, _originalIndex: (x._originalIndex ?? 0) + 1 }));
+        const updated = [copy, ...shifted];
+        updateListTodosCacheTodos(listId, updated);
+        return updated;
+      });
+      enqueueCreateTodo({
+        tempId,
+        listId,
+        title: todo.title,
+        quantity: todo.quantity,
+        unit: todo.unit,
+        description: todo.description,
+      }).then(processQueue);
+      playCreateFeedback();
+      showAlert("success", "ToDo duplicata");
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    },
+    [listId, showAlert]
+  );
+
+  const handleMoveTopTodo = useCallback(
+    (todo: Todo) => {
+      const rest = todosRef.current.filter((x) => x.id !== todo.id);
+      const withIndex = [todo, ...rest].map((x, i) => ({ ...x, _originalIndex: i }));
+      setTodos(withIndex);
+      if (listId > 0) reorderTodos(String(listId), withIndex.map((x) => x.id));
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    },
+    [listId]
+  );
+
+  const handleCopyTodo = useCallback(
+    async (todo: Todo) => {
+      const text = todo.quantity && todo.unit ? `${todo.title} (${todo.quantity} ${todo.unit})` : todo.title;
+      await Clipboard.setStringAsync(text);
+      showAlert("success", "Testo copiato");
+    },
+    [showAlert]
   );
 
   const handleCreateTodo = async (event?: GestureResponderEvent) => {
@@ -789,6 +1065,24 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     setEditedTodo(null);
   };
 
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    const ok = await confirmDestructive({
+      message: `Eliminare ${selectedIds.length} ToDo? Non si può annullare.`,
+      confirmLabel: selectedIds.length === 1 ? "Elimina ToDo" : `Elimina ${selectedIds.length} ToDo`,
+      dark: t.dark,
+    });
+    if (!ok) return;
+    playDeleteFeedback();
+    setTodos((prev) => {
+      const updated = prev.filter((x) => !selectedIds.includes(x.id));
+      updateListTodosCacheTodos(listId, updated);
+      return updated;
+    });
+    Promise.all(selectedIds.map((id) => enqueueDeleteTodo(id))).then(processQueue);
+    setSelectedIds([]);
+  };
+
   const handleMoveTodo = (newListId: number) => {
     if (!todoToMove) return;
     setTodos((prev) => prev.filter((t) => t.id !== todoToMove.id));
@@ -851,17 +1145,24 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     opacity: withTiming(showScrollTop ? 0.55 : 0, { duration: showScrollTop ? 200 : 150 }),
   }));
 
+  // Il bottone "aggiungi" si "accende" (scala + opacità a molla) quando nel
+  // campo c'è del testo: è un invito a premerlo.
+  const hasDraft = title.trim().length > 0;
+  const addButtonStyle = useAnimatedStyle(() => ({
+    opacity: withTiming(hasDraft ? 1 : 0.45, { duration: 180 }),
+    transform: [{ scale: withSpring(hasDraft ? 1 : 0.88, { damping: 14, stiffness: 220 }) }],
+  }));
+
   const handleReorder = (data: Todo[]) => {
     const withIndex = data.map((t, i) => ({ ...t, _originalIndex: i }));
     setTodos(withIndex);
-    reorderTodos(String(listId), withIndex.map((t) => t.id));
+    if (listId > 0) reorderTodos(String(listId), withIndex.map((t) => t.id));
   };
 
   const handleSortSelect = (newSort: TodoSortOption) => {
     setSortOption(newSort);
     setTodos((prev) => sortTodos(prev, newSort));
-    updateSortOrder(listId, newSort);
-    sortMenuRef.current?.dismiss();
+    if (listId > 0) updateSortOrder(listId, newSort);
   };
 
   const filteredTodos = useMemo(() => {
@@ -876,57 +1177,127 @@ export default function ListDetailScreen({ route, navigation }: Props) {
 
   const canDrag = sortOption === "created" && !searchQuery.trim();
 
-  // Header (nome lista, input nuova todo, barra ricerca) fisso in overlay
-  // sopra la FlatList, sullo stesso pattern della Navbar in Home: uno spazio
-  // scrolla dietro, l'header resta ancorato in cima.
-  const stickyHeader = (
-    <View
-      className={`absolute left-0 right-0 top-0 z-50 px-6 ${HEADER_BG[listColor] ?? HEADER_BG.blue}`}
-      style={{ paddingTop: 24 + insets.top }}
-      onLayout={(e) => setStickyHeaderHeight(e.nativeEvent.layout.height)}
-    >
-      <View className="mb-4 flex-row items-center justify-between">
-        <View className="flex-1">
-          <Text className="text-3xl font-bold text-gray-900 dark:text-white">{listName}</Text>
-          {sharedWith.length > 0 && (
-            <View className="mt-2 flex-row items-center gap-2">
-              <Users size={16} color="#9333EA" />
-              <Text className="text-sm text-purple-600 dark:text-purple-400">
-                Condivisa con {sharedWith.map((s) => s.full_name).join(", ")}
-              </Text>
-            </View>
-          )}
-        </View>
-        <Pressable
-          onPress={() => navigation.goBack()}
-          className="overflow-hidden rounded-xl border border-gray-200/50 dark:border-white/20"
-        >
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={80}
-          />
-          <View className="flex-row items-center gap-2 px-4 py-3">
-            <ArrowLeft size={20} color={isDark ? "#E5E7EB" : "#374151"} />
-          </View>
-        </Pressable>
-      </View>
+
+  const pal = listPalette(t, listColor);
+  const doneCount = todos.filter((x) => x.completed).length;
+  const pct = todos.length === 0 ? 0 : Math.round((doneCount / todos.length) * 100);
+
+  // --- Intestazione nativa: titolo grande col nome lista, ricerca e menu ---
+  useLayoutEffect(() => {
+    const sortItems = (
+      [
+        ["created", "Per creazione"],
+        ["alphabetical", "Alfabetico"],
+        ["completed", "Per completezza"],
+      ] as const
+    ).map(([value, label]) => ({
+      type: "action" as const,
+      label,
+      state: sortOption === value ? ("on" as const) : ("off" as const),
+      onPress: () => handleSortSelect(value),
+    }));
+
+    navigation.setOptions({
+      title: listName,
+      unstable_headerRightItems: () => [
+        {
+          type: "button",
+          label: "Cerca",
+          icon: { type: "sfSymbol", name: "magnifyingglass" },
+          accessibilityLabel: "Cerca",
+          selected: searchOpen,
+          onPress: () => {
+            if (searchOpen) {
+              Keyboard.dismiss();
+              setSearchOpen(false);
+              setSearchQuery("");
+            } else {
+              setSearchOpen(true);
+            }
+          },
+        },
+        editMode
+          ? { type: "button", label: "Fine", variant: "prominent", onPress: () => setEditMode(false) }
+          : {
+              type: "menu",
+              label: "Altro",
+              icon: { type: "sfSymbol", name: "ellipsis" },
+              menu: {
+                items: [
+                  {
+                    type: "action",
+                    label: "Seleziona ToDo",
+                    icon: { type: "sfSymbol", name: "checkmark.circle" },
+                    onPress: () => setEditMode(true),
+                  },
+                  {
+                    type: "submenu",
+                    label: "Ordina per",
+                    icon: { type: "sfSymbol", name: "arrow.up.arrow.down" },
+                    items: sortItems,
+                  },
+                  ...(isOwner
+                    ? [
+                        {
+                          type: "action" as const,
+                          label: "Condividi",
+                          icon: { type: "sfSymbol" as const, name: "person.2" as const },
+                          onPress: () => setShowShare(true),
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            },
+      ],
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigation, listName, searchOpen, editMode, sortOption, isOwner]);
+
+  const closeAddModal = () => {
+    setShowQuantityModal(false);
+    setQuantityValue("");
+    setUnitValue("");
+    setDescriptionValue("");
+  };
+
+  const listHeader = (
+    <>
+      <PaperBackdrop tint={pal.dot} />
+      <ListHero
+        t={t}
+        pal={pal}
+        done={doneCount}
+        total={todos.length}
+        pct={pct}
+        sharedWith={sharedWith.map((x) => x.full_name)}
+      />
 
       {searchOpen && (
-        <Animated.View
-          entering={FadeInDown.duration(220)}
-          exiting={FadeOutUp.duration(160)}
-          className="mb-4 flex-row items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 dark:border-gray-700 dark:bg-gray-800"
+        <View
+          style={{
+            marginBottom: 14,
+            height: 50,
+            borderRadius: 25,
+            overflow: "hidden",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingHorizontal: 16,
+          }}
         >
-          <Search size={18} color="#6B7280" />
-          <TextInput
-            ref={searchInputRef}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Cerca todo..."
-            className="flex-1 py-3 text-gray-900 dark:text-white"
-          />
+          <GlassSurface style={StyleSheet.absoluteFill} colorScheme={t.dark ? "dark" : "light"} tint={t.dark ? "dark" : "light"} intensity={70} />
+          <SymbolView name="magnifyingglass" size={16} tintColor={t.sub} />
+          <Animated.View entering={FadeIn.duration(260)} style={{ flex: 1 }}>
+            <TextInput
+              ref={searchInputRef}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Cerca ToDo"
+              placeholderTextColor={t.sub}
+              style={{ paddingVertical: 13, fontFamily: FONT.semibold, fontSize: 16, color: t.ink }}
+            />
+          </Animated.View>
           <Pressable
             onPress={() => {
               Keyboard.dismiss();
@@ -935,113 +1306,67 @@ export default function ListDetailScreen({ route, navigation }: Props) {
             }}
             hitSlop={8}
           >
-            <X size={18} color="#6B7280" />
+            <SymbolView name="xmark.circle.fill" size={18} tintColor={t.sub} />
           </Pressable>
-        </Animated.View>
+        </View>
       )}
 
-      <View className="mb-4 flex-row items-center gap-2">
-        <View ref={todoInputTarget.ref} onLayout={todoInputTarget.onLayout} collapsable={false} style={{ flex: 1 }}>
-          <TextInput
-            value={title}
-            onChangeText={setTitle}
-            placeholder="Nuova ToDo..."
-            onSubmitEditing={() => setShowQuantityModal(true)}
-            className="rounded-xl border border-gray-200/50 bg-white/60 px-4 py-3 text-gray-900 dark:border-white/20 dark:bg-gray-800/60 dark:text-white"
-          />
-        </View>
-        <Pressable
-          ref={todoAddTarget.ref}
-          onLayout={todoAddTarget.onLayout}
-          collapsable={false}
-          onPress={() => setShowQuantityModal(true)}
-          className="overflow-hidden rounded-xl"
-        >
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={80}
-          />
-          <View
-            className="p-3.5"
-            style={{ backgroundColor: ADD_BUTTON_HEX[listColor] ?? ADD_BUTTON_HEX.blue, opacity: 0.55 }}
-          >
-            <Plus size={20} color="#FFFFFF" />
-          </View>
-        </Pressable>
-      </View>
-    </View>
-  );
-
-  // Altezza dell'header fisso, per far partire la FlatList sotto di esso
-  // invece che farci scrollare il contenuto dietro (a differenza della
-  // Navbar in Home, qui l'header ha sfondo pieno quindi deve spingere via
-  // il contenuto, non sovrapporsi in trasparenza).
-  const [stickyHeaderHeight, setStickyHeaderHeight] = useState(0);
-
-  const listHeader = (
-    <>
       {editMode && (
-        <Animated.View
-          entering={FadeInDown.duration(220)}
-          exiting={FadeOutUp.duration(160)}
-          className="mb-4 rounded-xl border border-gray-200/50 bg-white/60 p-4 dark:border-white/20 dark:bg-gray-800/60"
-        >
+        <View style={{ marginBottom: 14, borderRadius: 26, overflow: "hidden", padding: 14 }}>
+          <GlassSurface style={StyleSheet.absoluteFill} colorScheme={t.dark ? "dark" : "light"} tint={t.dark ? "dark" : "light"} intensity={70} />
           <Pressable
-            onPress={() =>
-              setSelectedIds(selectedIds.length === todos.length ? [] : todos.map((t) => t.id))
-            }
-            className="flex-row items-center gap-2"
+            onPress={() => setSelectedIds(selectedIds.length === todos.length ? [] : todos.map((x) => x.id))}
+            style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
           >
-            {selectedIds.length === todos.length && todos.length > 0 ? (
-              <CheckSquare size={20} color="#2563EB" />
-            ) : (
-              <Square size={20} color="#9CA3AF" />
-            )}
-            <Text className="font-medium text-gray-800 dark:text-gray-200">
-              Seleziona tutte le ToDo
+            <SymbolView
+              name={selectedIds.length === todos.length && todos.length > 0 ? "checkmark.square.fill" : "square"}
+              size={22}
+              tintColor={selectedIds.length === todos.length && todos.length > 0 ? t.accent : t.sub}
+            />
+            <Text style={{ fontFamily: FONT.extrabold, fontSize: 16, color: t.ink }}>
+              {selectedIds.length > 0 ? `${selectedIds.length} selezionate` : "Seleziona tutte le ToDo"}
             </Text>
           </Pressable>
 
           {selectedIds.length > 0 && (
-            <Animated.View
-              entering={FadeIn.duration(180)}
-              exiting={FadeOut.duration(140)}
-              className="mt-3 flex-row gap-2"
-            >
-              <Pressable
-                onPress={handleBulkToggleComplete}
-                className="flex-row items-center gap-1.5 rounded-lg bg-green-600 px-3 py-2"
-              >
-                <CheckSquare size={16} color="#FFFFFF" />
-                <Text className="text-sm font-medium text-white">
-                  {bulkToggleTarget ? "Completa" : "Riapri"}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={openBulkMoveModal}
-                className="flex-row items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2"
-              >
-                <ArrowRightLeft size={16} color="#FFFFFF" />
-                <Text className="text-sm font-medium text-white">Sposta</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => setShowBulkConfirm(true)}
-                className="flex-row items-center gap-1.5 rounded-lg bg-red-600 px-3 py-2"
-              >
-                <Trash size={16} color="#FFFFFF" />
-                <Text className="text-sm font-medium text-white">
-                  Elimina ({selectedIds.length})
-                </Text>
-              </Pressable>
-            </Animated.View>
+            <View style={{ marginTop: 12, flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+              {[
+                { key: "c", label: bulkToggleTarget ? "Completa" : "Riapri", icon: "checkmark.circle" as const, color: t.success, onPress: handleBulkToggleComplete },
+                { key: "m", label: "Sposta", icon: "arrow.left.arrow.right" as const, color: t.accent, onPress: openBulkMoveModal },
+                { key: "d", label: "Elimina", icon: "trash" as const, color: t.danger, onPress: () => handleBulkDelete() },
+              ].map((b) => (
+                <Pressable key={b.key} onPress={b.onPress}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      height: 40,
+                      paddingHorizontal: 14,
+                      borderRadius: 20,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <GlassSurface
+                      style={StyleSheet.absoluteFill}
+                      colorScheme={t.dark ? "dark" : "light"}
+                      tint={t.dark ? "dark" : "light"}
+                      tintColor={b.color + "55"}
+                      isInteractive
+                      intensity={70}
+                    />
+                    <SymbolView name={b.icon} size={16} weight="bold" tintColor={b.color} />
+                    <Text style={{ fontFamily: FONT.extrabold, fontSize: 14, color: t.ink }}>{b.label}</Text>
+                  </View>
+                </Pressable>
+              ))}
+            </View>
           )}
-        </Animated.View>
+        </View>
       )}
 
       {isLoading && (
-        <View className="gap-3">
+        <View style={{ gap: 10 }}>
           {Array.from({ length: skeletonCount }).map((_, i) => (
             <TodoRowSkeleton key={i} />
           ))}
@@ -1051,75 +1376,47 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   );
 
   return (
-    <View className={`flex-1 ${HEADER_BG[listColor] ?? HEADER_BG.blue}`}>
+    <View style={{ flex: 1 }}>
       <DraggableFlatList
         ref={listRef}
         data={isLoading ? [] : filteredTodos}
         keyExtractor={(todo) => String(todo.id)}
         onDragEnd={({ data }) => handleReorder(data)}
         // `onScrollOffsetChange`, non `onScroll`: DraggableFlatList registra
-        // internamente il proprio useAnimatedScrollHandler (gli serve per il
-        // drag), che sostituisce l'onScroll passato come prop — quello non
-        // verrebbe mai chiamato. Questa callback della libreria riceve
-        // direttamente l'offset verticale.
+        // internamente il proprio handler di scroll (gli serve per il drag),
+        // che sostituisce l'onScroll passato come prop.
         onScrollOffsetChange={handleScrollOffset}
-        // Scorrere la lista chiude la ricerca e la tastiera, come nelle app
-        // native di sistema. Completa il tap fuori (Pressable sotto): lì si
-        // chiude toccando lo sfondo, qui iniziando a scorrere.
         onScrollBeginDrag={dismissKeyboardOnOutsideTap}
         keyboardShouldPersistTaps="handled"
-        // Ogni riga (RowItem) è React.memo internamente alla libreria e non
-        // sa che filteredTodos è cambiato solo perché cambia `data`: senza
-        // extraData, cancellare una lettera nella ricerca lasciava la lista
-        // visivamente ferma al filtro precedente finché qualcos'altro non
-        // forzava un re-render.
+        contentInsetAdjustmentBehavior="automatic"
+        // DraggableFlatList non dà al contenitore `flex: 1`: senza, la lista si
+        // ferma all'altezza del contenuto e sotto resta vuoto.
+        containerStyle={{ flex: 1 }}
+        // Senza extraData le righe (React.memo interno alla libreria) non si
+        // accorgono che il filtro è cambiato.
         extraData={searchQuery}
-        // Default della libreria è 0 (nessuna soglia): il Pan interno della
-        // FlatList (sempre attivo su tutta l'area, per gestire il drag una
-        // volta iniziato con onLongPress) competeva con lo swipe orizzontale
-        // di ogni riga per il riconoscimento del gesto su OGNI tocco,
-        // risolvendosi in modo non deterministico — causa dello swipe che
-        // "a volte non parte" in modo apparentemente casuale. Una piccola
-        // soglia lascia vincere lo swipe orizzontale sui movimenti laterali.
+        // Una piccola soglia lascia vincere lo swipe orizzontale delle righe
+        // sul Pan interno della lista (altrimenti lo swipe "a volte non parte").
         activationDistance={12}
-        contentContainerStyle={{
-          padding: 24,
-          paddingTop: stickyHeaderHeight + 16,
-          paddingBottom: 140,
-        }}
-        // Il default windowSize=21 (~10 schermate montate) è troppo per
-        // liste da 100+ todo, ma 5 (±2 schermate) era l'eccesso opposto:
-        // scorrendo veloce la virtualizzazione non faceva in tempo a
-        // montare le righe e comparivano buchi/righe che sparivano. Con il
-        // marquee ora limitato alle prime righe il costo per riga è molto
-        // più basso, quindi si può tenere un margine più onesto.
-        // initialNumToRender basso di proposito: è il numero di righe
-        // montate SINCRONAMENTE nel primo frame, cioè esattamente mentre
-        // parte l'animazione di ingresso. Ogni riga costa un SwipeableRow
-        // (gesture handler) e una checkbox animata (3 worklet Reanimated):
-        // montarne 12 lì significava ~1s di thread JS bloccato e l'82% di
-        // frame persi all'apertura di una lista da 100 todo. Bastano le
-        // righe che stanno davvero nella prima schermata; le altre
-        // arrivano nei batch successivi, a transizione già avviata.
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 150 }}
+        // Virtualizzazione tarata per liste da 100+ todo: NON cambiarla senza
+        // ritestare (vedi note di prestazioni in questo file).
         initialNumToRender={6}
         maxToRenderPerBatch={6}
         windowSize={11}
         updateCellsBatchingPeriod={50}
-        // NIENTE removeClippedSubviews: su Android è la causa nota di righe
-        // che spariscono durante lo scroll (le view staccate dalla gerarchia
-        // non sempre vengono riattaccate in tempo), il glitch segnalato su
-        // questa schermata. Lo scroll misurato senza di esso è comunque
-        // fluido (1,35% di frame persi), quindi non serve barattare
-        // correttezza visiva per prestazioni che già ci sono.
-        ItemSeparatorComponent={() => <View className="h-3" />}
+        ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
         ListHeaderComponent={listHeader}
         ListEmptyComponent={
           isLoading ? null : (
-            <View className="mt-8 items-center">
-              <Text className="text-center text-gray-600 dark:text-gray-300">
-                {searchQuery.trim() ? `Nessun risultato per "${searchQuery}"` : "Nessuna ToDo"}
+            <Animated.View entering={FadeInDown.duration(360)} style={{ marginTop: 28, alignItems: "center", gap: 12 }}>
+              <View style={{ width: 72, height: 72, borderRadius: 36, alignItems: "center", justifyContent: "center", backgroundColor: pal.tile }}>
+                <SymbolView name={searchQuery.trim() ? "magnifyingglass" : "checklist"} size={30} weight="semibold" tintColor={pal.dot} />
+              </View>
+              <Text style={{ fontFamily: FONT.bold, fontSize: 16, textAlign: "center", color: t.sub }}>
+                {searchQuery.trim() ? `Nessun risultato per "${searchQuery}"` : "Nessuna ToDo: scrivine una qui sotto"}
               </Text>
-            </View>
+            </Animated.View>
           )
         }
         renderItem={({ item: todo, drag, isActive, getIndex }) => (
@@ -1127,6 +1424,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
             todo={todo}
             editMode={editMode}
             isShared={isShared}
+            color={listColor}
             selected={selectedIds.includes(todo.id)}
             canDrag={canDrag}
             isActive={isActive}
@@ -1138,380 +1436,171 @@ export default function ListDetailScreen({ route, navigation }: Props) {
             onEdit={setEditedTodo}
             onDelete={handleDelete}
             onMove={handleMoveRequest}
-            onConfirmNeeded={setRowConfirm}
+            onDuplicate={handleDuplicateTodo}
+            onMoveTop={handleMoveTopTodo}
+            onCopy={handleCopyTodo}
           />
         )}
       />
 
-      {stickyHeader}
 
-      {/* Freccia "torna in cima": fluttua sopra il bottone Ordina, allineata
-          al suo bordo destro. Vetro e tinta identici agli altri bottoni
-          flottanti — il rounded-full con overflow-hidden sul contenitore è
-          ciò che dà la forma tonda al vetro, che di suo è un rettangolo in
-          absoluteFill. */}
-      {/* Sempre montata, mai dentro un Animated.View che ne anima l'opacità:
-          GlassView è una view nativa e l'opacità animata su un suo antenato
-          spegne l'effetto Liquid Glass invece di renderlo solo trasparente
-          (stessa trappola già incontrata sul pannello del chatbot). La
-          comparsa è affidata a `visible` sul vetro — che il componente anima
-          da sé — e al fade del solo contenuto sopra, mentre pointerEvents
-          impedisce di toccarla quando è invisibile. */}
+      {/* Freccia "torna in cima". Sempre montata e mai dentro un Animated.View
+          che ne anima l'opacità: GlassView spegne il Liquid Glass se un suo
+          antenato ha opacità animata. La comparsa è affidata a `visible`. */}
       <View
         pointerEvents={showScrollTop ? "auto" : "none"}
-        className="absolute right-6"
-        style={{ bottom: insets.bottom + 24 + FLOATING_BUTTON_SIZE + 12 }}
+        style={{ position: "absolute", right: 20, bottom: insets.bottom + 16 + 60 + 12 }}
       >
-        <Pressable onPress={scrollToTop} className="rounded-full shadow-lg">
-          <View className="overflow-hidden rounded-full">
+        <Pressable onPress={scrollToTop} accessibilityLabel="Torna in cima">
+          <View style={{ width: 48, height: 48, borderRadius: 24, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
             <GlassSurface
               style={StyleSheet.absoluteFill}
-              colorScheme={isDark ? "dark" : "light"}
-              tint={isDark ? "dark" : "light"}
+              colorScheme={t.dark ? "dark" : "light"}
+              tint={t.dark ? "dark" : "light"}
               intensity={80}
               visible={showScrollTop}
             />
-            <Animated.View
-              style={[
-                { padding: 16, backgroundColor: "#374151" },
-                scrollTopContentStyle,
-              ]}
-            >
-              <ArrowUp size={22} color="#FFFFFF" />
+            <Animated.View style={scrollTopContentStyle}>
+              <SymbolView name="arrow.up" size={20} weight="bold" tintColor={t.ink} />
             </Animated.View>
           </View>
         </Pressable>
       </View>
 
-      {/* Barra azioni flottante in basso: vero vetro puro (mai tintColor sul
-          glass stesso: lo appiattisce, perde la distorsione) con una tinta
-          colorata sopra a opacità moderata, esattamente come AnimatedAlert
-          e i menu di Home — quello è il pattern che dà l'effetto vetro
-          marcato, non il tintColor nativo del GlassView. */}
-      <View
-        className="absolute left-6 right-6 flex-row justify-between"
-        style={{ bottom: insets.bottom + 24 }}
+      {/* Campo rapido "Nuova ToDo": Invio o freccia aprono la modale con il
+          titolo già scritto (quantità, unità e descrizione facoltative). */}
+      <KeyboardAvoidingView
+        behavior="padding"
+        pointerEvents="box-none"
+        style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}
       >
-        <Pressable
-          onPress={() => {
-            editBubbleRef.current?.trigger();
-            setEditMode((prev) => !prev);
-          }}
-          className="rounded-full shadow-lg"
-        >
-          <View className="overflow-hidden rounded-full">
+        <View style={{ paddingHorizontal: 20, paddingBottom: insets.bottom + 12 }}>
+          {pendingDelete && (
+            <Animated.View
+              entering={SlideInDown.springify().damping(18)}
+              exiting={SlideOutDown.duration(180)}
+              style={{ marginBottom: 10, height: 52, borderRadius: 26, overflow: "hidden", flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 8, gap: 10 }}
+            >
+              <GlassSurface style={StyleSheet.absoluteFill} colorScheme={t.dark ? "dark" : "light"} tint={t.dark ? "dark" : "light"} intensity={80} />
+              <Text numberOfLines={1} style={{ flex: 1, fontFamily: FONT.bold, fontSize: 15, color: t.ink }}>
+                ToDo eliminata
+              </Text>
+              <Pressable
+                onPress={handleUndoDelete}
+                accessibilityRole="button"
+                accessibilityLabel="Annulla eliminazione"
+                style={{ height: 38, paddingHorizontal: 14, borderRadius: 19, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: pal.dot }}
+              >
+                <SymbolView name="arrow.uturn.backward" size={15} weight="bold" tintColor={t.dotInk} />
+                <Text style={{ fontFamily: FONT.extrabold, fontSize: 14, color: t.dotInk }}>Annulla</Text>
+              </Pressable>
+            </Animated.View>
+          )}
+          <View style={{ height: 60, borderRadius: 30, overflow: "hidden", flexDirection: "row", alignItems: "center", paddingLeft: 18, paddingRight: 8, gap: 10 }}>
             <GlassSurface
               style={StyleSheet.absoluteFill}
-              colorScheme={isDark ? "dark" : "light"}
-              tint={isDark ? "dark" : "light"}
+              colorScheme={t.dark ? "dark" : "light"}
+              tint={t.dark ? "dark" : "light"}
               intensity={80}
             />
-            <View
-              style={{ padding: 16, backgroundColor: editMode ? "#16A34A" : "#374151", opacity: 0.55 }}
+            <SymbolView name="plus" size={20} weight="semibold" tintColor={t.sub} />
+            <View ref={todoInputTarget.ref} onLayout={todoInputTarget.onLayout} collapsable={false} style={{ flex: 1 }}>
+              <TextInput
+                value={title}
+                onChangeText={setTitle}
+                placeholder="Aggiungi una ToDo"
+                placeholderTextColor={t.sub}
+                returnKeyType="next"
+                onSubmitEditing={() => setShowQuantityModal(true)}
+                style={{ fontFamily: FONT.semibold, fontSize: 17, color: t.ink, paddingVertical: 14 }}
+              />
+            </View>
+            <Pressable
+              ref={todoAddTarget.ref}
+              onLayout={todoAddTarget.onLayout}
+              collapsable={false}
+              onPress={() => setShowQuantityModal(true)}
+              accessibilityLabel="Aggiungi ToDo"
+              style={{ width: 44, height: 44 }}
             >
-              <Pencil size={22} color="#FFFFFF" />
-            </View>
-            <BubbleTapEffect ref={editBubbleRef} color="#FFFFFF" />
+              <Animated.View
+                style={[
+                  { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: pal.dot },
+                  addButtonStyle,
+                ]}
+              >
+                <SymbolView name="arrow.up" size={20} weight="bold" tintColor={t.dotInk} />
+              </Animated.View>
+            </Pressable>
           </View>
-        </Pressable>
-
-        <View className="flex-row gap-3">
-          <Pressable onPress={() => setSearchOpen((prev) => !prev)} className="rounded-full shadow-lg">
-            <View className="overflow-hidden rounded-full">
-              <GlassSurface
-                style={StyleSheet.absoluteFill}
-                colorScheme={isDark ? "dark" : "light"}
-                tint={isDark ? "dark" : "light"}
-                intensity={80}
-              />
-              <View style={{ padding: 16, backgroundColor: "#374151", opacity: 0.55 }}>
-                <Search size={22} color="#FFFFFF" />
-              </View>
-            </View>
-          </Pressable>
-          <Pressable onPress={() => sortMenuRef.current?.present()} className="rounded-full shadow-lg">
-            <View className="overflow-hidden rounded-full">
-              <GlassSurface
-                style={StyleSheet.absoluteFill}
-                colorScheme={isDark ? "dark" : "light"}
-                tint={isDark ? "dark" : "light"}
-                intensity={80}
-              />
-              <View style={{ padding: 16, backgroundColor: "#EAB308", opacity: 0.55 }}>
-                <ListFilter size={22} color="#FFFFFF" />
-              </View>
-            </View>
-          </Pressable>
         </View>
-      </View>
+      </KeyboardAvoidingView>
 
       {/* Modale aggiungi todo */}
-      <BubbleModal
-        visible={showQuantityModal}
-        onRequestClose={() => {
-          setShowQuantityModal(false);
-          setQuantityValue("");
-          setUnitValue("");
-          setDescriptionValue("");
-        }}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-          <Text className="mb-4 text-xl font-semibold text-gray-900 dark:text-white">
-            Aggiungi ToDo
-          </Text>
-          <TextInput
-            value={title}
-            onChangeText={setTitle}
-            placeholder="Es: Latte, Pane, Uova..."
-            className="mb-3 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
-          />
-          <TextInput
+      <BubbleModal visible={showQuantityModal} onRequestClose={closeAddModal} contentStyle={{ width: "100%", maxWidth: 340 }}>
+        <DialogCard>
+          <DialogTitle>Aggiungi ToDo</DialogTitle>
+          <DialogInput value={title} onChangeText={setTitle} placeholder="Es: Latte, Pane, Uova..." />
+          <DialogInput
             value={descriptionValue}
             onChangeText={setDescriptionValue}
             placeholder="Descrizione (facoltativa)"
             multiline
-            className="mb-3 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
-            style={{ minHeight: 44, textAlignVertical: "top" }}
+            style={{ minHeight: 48, textAlignVertical: "top" }}
           />
-          <View className="mb-4 flex-row gap-3">
-            <TextInput
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <DialogInput
               value={quantityValue}
               onChangeText={setQuantityValue}
               placeholder="Quantità"
               keyboardType="numeric"
-              className="flex-1 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
+              style={{ flex: 1 }}
             />
-            <TextInput
+            <DialogInput
               value={unitValue}
               onChangeText={setUnitValue}
               placeholder="Unità (pz, kg...)"
-              className="flex-1 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
+              style={{ flex: 1 }}
             />
           </View>
-          <View className="flex-row gap-3">
-            <Pressable
-              onPress={() => {
-                setShowQuantityModal(false);
-                setQuantityValue("");
-                setUnitValue("");
-                setDescriptionValue("");
-              }}
-              className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-            >
-              <Text className="text-center text-gray-700 dark:text-gray-300">Annulla</Text>
-            </Pressable>
-            <Pressable onPress={handleCreateTodo} className="flex-1 rounded-lg bg-blue-600 py-2.5">
-              <Text className="text-center font-medium text-white">Aggiungi</Text>
-            </Pressable>
-          </View>
-        </View>
+          <DialogButtons onCancel={closeAddModal} onConfirm={() => handleCreateTodo()} confirmLabel="Aggiungi" />
+        </DialogCard>
       </BubbleModal>
 
       {/* Modale modifica todo */}
-      <BubbleModal
-        visible={editedTodo !== null}
-        onRequestClose={() => setEditedTodo(null)}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-          <Text className="mb-4 text-xl font-semibold text-gray-900 dark:text-white">
-            Modifica ToDo
-          </Text>
+      <BubbleModal visible={editedTodo !== null} onRequestClose={() => setEditedTodo(null)} contentStyle={{ width: "100%", maxWidth: 340 }}>
+        <DialogCard>
+          <DialogTitle>Modifica ToDo</DialogTitle>
           {editedTodo && (
             <>
-              <TextInput
-                value={editedTodo.title}
-                onChangeText={(text) => setEditedTodo({ ...editedTodo, title: text })}
-                className="mb-3 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
-              />
-              <TextInput
+              <DialogInput value={editedTodo.title} onChangeText={(text) => setEditedTodo({ ...editedTodo, title: text })} />
+              <DialogInput
                 value={editedTodo.description ?? ""}
-                onChangeText={(text) =>
-                  setEditedTodo({ ...editedTodo, description: text || null })
-                }
+                onChangeText={(text) => setEditedTodo({ ...editedTodo, description: text || null })}
                 placeholder="Descrizione (facoltativa)"
                 multiline
-                className="mb-3 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
-                style={{ minHeight: 44, textAlignVertical: "top" }}
+                style={{ minHeight: 48, textAlignVertical: "top" }}
               />
-              <View className="mb-4 flex-row gap-3">
-                <TextInput
+              <View style={{ flexDirection: "row", gap: 10 }}>
+                <DialogInput
                   value={editedTodo.quantity ? String(editedTodo.quantity) : ""}
-                  onChangeText={(text) =>
-                    setEditedTodo({
-                      ...editedTodo,
-                      quantity: text ? parseInt(text, 10) : null,
-                    })
-                  }
+                  onChangeText={(text) => setEditedTodo({ ...editedTodo, quantity: text ? parseInt(text, 10) : null })}
                   placeholder="Quantità"
                   keyboardType="numeric"
-                  className="flex-1 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
+                  style={{ flex: 1 }}
                 />
-                <TextInput
+                <DialogInput
                   value={editedTodo.unit ?? ""}
-                  onChangeText={(text) =>
-                    setEditedTodo({ ...editedTodo, unit: text || null })
-                  }
+                  onChangeText={(text) => setEditedTodo({ ...editedTodo, unit: text || null })}
                   placeholder="Unità"
-                  className="flex-1 rounded-lg border border-gray-200 px-4 py-2.5 text-gray-900 dark:border-white/20 dark:text-white"
+                  style={{ flex: 1 }}
                 />
               </View>
             </>
           )}
-          <View className="flex-row gap-3">
-            <Pressable
-              onPress={() => setEditedTodo(null)}
-              className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-            >
-              <Text className="text-center text-gray-700 dark:text-gray-300">Annulla</Text>
-            </Pressable>
-            <Pressable onPress={handleEditTodo} className="flex-1 rounded-lg bg-blue-600 py-2.5">
-              <Text className="text-center font-medium text-white">Salva</Text>
-            </Pressable>
-          </View>
-        </View>
+          <DialogButtons onCancel={() => setEditedTodo(null)} onConfirm={handleEditTodo} confirmLabel="Salva" />
+        </DialogCard>
       </BubbleModal>
-
-      {/* Conferma elimina da swipe: unica modale condivisa per tutte le righe */}
-      <BubbleModal
-        visible={rowConfirm !== null}
-        onRequestClose={() => setRowConfirm(null)}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-          <Text className="mb-4 text-lg font-semibold text-gray-900 dark:text-white">
-            {rowConfirm?.title}
-          </Text>
-          <Text className="mb-6 text-gray-600 dark:text-gray-300">{rowConfirm?.message}</Text>
-          <View className="flex-row gap-3">
-            <Pressable
-              onPress={() => setRowConfirm(null)}
-              className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-            >
-              <Text className="text-center text-gray-700 dark:text-gray-300">Annulla</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                rowConfirm?.onConfirm();
-                setRowConfirm(null);
-              }}
-              className="flex-1 rounded-lg bg-red-500 py-2.5"
-            >
-              <Text className="text-center font-medium text-white">Elimina</Text>
-            </Pressable>
-          </View>
-        </View>
-      </BubbleModal>
-
-      {/* Conferma elimina multipla */}
-      <BubbleModal
-        visible={showBulkConfirm}
-        onRequestClose={() => setShowBulkConfirm(false)}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-          <Text className="mb-4 text-lg font-semibold text-gray-900 dark:text-white">
-            Elimina {selectedIds.length} ToDo?
-          </Text>
-          <Text className="mb-6 text-gray-600 dark:text-gray-300">
-            Questa operazione è irreversibile.
-          </Text>
-          <View className="flex-row justify-end gap-3">
-            <Pressable
-              onPress={() => setShowBulkConfirm(false)}
-              className="rounded-lg bg-gray-100 px-4 py-2.5 dark:bg-gray-800"
-            >
-              <Text className="text-gray-700 dark:text-gray-300">Annulla</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                playDeleteFeedback();
-                setTodos((prev) => {
-                  const updated = prev.filter((t) => !selectedIds.includes(t.id));
-                  updateListTodosCacheTodos(listId, updated);
-                  return updated;
-                });
-                Promise.all(selectedIds.map((id) => enqueueDeleteTodo(id))).then(processQueue);
-                setSelectedIds([]);
-                setShowBulkConfirm(false);
-              }}
-              className="rounded-lg bg-red-600 px-4 py-2.5"
-            >
-              <Text className="text-white">Conferma</Text>
-            </Pressable>
-          </View>
-        </View>
-      </BubbleModal>
-
-      {/* Menu di ordinamento: stesso BottomSheetModal nativo del filtro
-          categoria in Home, non più una BubbleModal custom. */}
-      <BottomSheetModal
-        ref={sortMenuRef}
-        enableDynamicSizing
-        maxDynamicContentSize={Dimensions.get("window").height - insets.top - 40}
-        backgroundComponent={GlassBottomSheetBackground}
-        handleIndicatorStyle={{ backgroundColor: isDark ? "#4B5563" : "#D1D5DB" }}
-        backdropComponent={(props) => (
-          <GlassBottomSheetBackdrop {...props} onClose={() => sortMenuRef.current?.dismiss()} />
-        )}
-      >
-        <BottomSheetScrollView
-          style={{ paddingHorizontal: 16 }}
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 16 }}
-        >
-          <Text className="mb-3 text-center text-lg font-semibold text-gray-900 dark:text-white">
-            Ordina per
-          </Text>
-          {(
-            [
-              ["created", "Per Creazione"],
-              ["alphabetical", "Alfabetico"],
-              ["completed", "Per Completezza"],
-            ] as const
-          ).map(([value, label]) => (
-            <Pressable
-              key={value}
-              onPress={() => handleSortSelect(value)}
-              className={`mb-2 rounded-2xl android:rounded-xl px-6 py-5 ${
-                sortOption === value ? "bg-blue-600" : "bg-gray-100 dark:bg-gray-800"
-              }`}
-            >
-              <Text
-                className={`text-center text-lg font-medium ${
-                  sortOption === value ? "text-white" : "text-gray-800 dark:text-gray-200"
-                }`}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          ))}
-        </BottomSheetScrollView>
-      </BottomSheetModal>
 
       <MoveTodoModal
         isOpen={showMoveModal}
@@ -1532,6 +1621,8 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         allLists={allLists}
         onMove={handleBulkMove}
       />
+
+      <ShareListModal isOpen={showShare} onClose={() => setShowShare(false)} listId={listId} listName={listName} listColor={listColor} />
 
       <ParticleBurst ref={particleBurstRef} />
     </View>

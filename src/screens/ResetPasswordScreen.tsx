@@ -1,18 +1,12 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { CheckCircle, Key, XCircle } from "lucide-react-native";
-import { useEffect, useRef, useState } from "react";
-import {
-  Animated,
-  Image,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-} from "react-native";
+import { XCircle } from "lucide-react-native";
+import { useEffect, useState } from "react";
+import { Platform, Text, View } from "react-native";
 import { confirmPasswordReset } from "../api/auth";
+import { AuthButton, AuthCard, AuthDialog, AuthHeader, AuthScreen } from "../components/AuthKit";
 import FloatingLabelInput from "../components/FloatingLabelInput";
 import { useNetwork } from "../context/NetworkContext";
+import { FONT, LIGHT } from "../design/tokens";
 import type { RootStackParamList } from "../navigation/types";
 import { clearTokens } from "../services/storage";
 
@@ -20,11 +14,11 @@ type Props = NativeStackScreenProps<RootStackParamList, "ResetPassword">;
 
 const STRENGTH_WIDTHS = ["0%", "25%", "50%", "75%", "100%"] as const;
 const STRENGTH_COLORS = [
-  "#DC2626",
-  "#F59E0B",
-  "#FACC15",
-  "#22C55E",
-  "#16A34A",
+  LIGHT.danger,
+  "#E08A00",
+  "#C9A100",
+  "#3AA865",
+  LIGHT.success,
 ] as const;
 
 export default function ResetPasswordScreen({ route, navigation }: Props) {
@@ -39,9 +33,6 @@ export default function ResetPasswordScreen({ route, navigation }: Props) {
   const [success, setSuccess] = useState(false);
   const [passwordStrength, setPasswordStrength] = useState(0);
 
-  const formOpacity = useRef(new Animated.Value(0)).current;
-  const formTranslateY = useRef(new Animated.Value(50)).current;
-
   useEffect(() => {
     let strength = 0;
     if (newPassword) {
@@ -52,21 +43,6 @@ export default function ResetPasswordScreen({ route, navigation }: Props) {
     }
     setPasswordStrength(strength);
   }, [newPassword]);
-
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(formOpacity, {
-        toValue: 1,
-        duration: 600,
-        useNativeDriver: true,
-      }),
-      Animated.timing(formTranslateY, {
-        toValue: 0,
-        duration: 600,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [formOpacity, formTranslateY]);
 
   // Auto-dismiss error after 4 seconds
   useEffect(() => {
@@ -123,119 +99,64 @@ export default function ResetPasswordScreen({ route, navigation }: Props) {
     }
   };
 
+  const T = LIGHT;
+  const logo = Platform.OS === "android" ? require("../../assets/android-logo-theme-light.png") : require("../../assets/logo-theme-light.png");
+
   if (success) {
     return (
-      <View className="flex-1 items-center justify-center bg-gray-100">
-        <View className="w-full max-w-sm items-center rounded-xl p-6">
-          <View className="mb-4 rounded-full bg-green-100 p-4">
-            <CheckCircle size={48} color="#16A34A" />
-          </View>
-          <Text className="mb-2 text-2xl font-bold text-gray-900">
-            Password resettata!
-          </Text>
-          <Text className="mb-4 text-center text-gray-700">
-            La tua password è stata modificata con successo.
-          </Text>
-          <Text className="text-center text-sm text-gray-600">
-            Verrai reindirizzato alla pagina di login tra pochi secondi...
-          </Text>
-        </View>
-      </View>
+      <AuthScreen T={T}>
+        <AuthHeader T={T} logo={logo} title="Password resettata!" subtitle="Ti riportiamo al login tra pochi secondi" />
+        <AuthDialog
+          T={T}
+          kind="success"
+          title="Fatto"
+          message="La tua password è stata modificata con successo."
+          buttonLabel="Vai al login"
+          onPress={() => navigation.reset({ index: 0, routes: [{ name: "Login" }] })}
+        />
+      </AuthScreen>
     );
   }
 
   return (
-    <ScrollView
-      className="flex-1 bg-gray-100"
-      contentContainerStyle={{
-        flexGrow: 1,
-        justifyContent: "center",
-        alignItems: "center",
-      }}
-      keyboardShouldPersistTaps="handled"
-    >
-      <Animated.View
-        style={{
-          opacity: formOpacity,
-          transform: [{ translateY: formTranslateY }],
-          width: "100%",
-          maxWidth: 384,
-        }}
-        className="rounded-xl p-6"
-      >
-        <View className="mb-6 w-full items-center">
-          <Image
-            source={
-              Platform.OS === "android"
-                ? require("../../assets/android-logo-theme-light.png")
-                : require("../../assets/logo-theme-light.png")
-            }
-            style={{ width: 270, height: 84, resizeMode: "contain" }}
-          />
+    <AuthScreen T={T}>
+      <AuthHeader T={T} logo={logo} title="Nuova password" subtitle="Scegline una forte: almeno 8 caratteri, con maiuscole e numeri" />
+
+      <AuthCard T={T}>
+        {error ? (
+          <View style={{ marginBottom: 10, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 16, padding: 12, backgroundColor: T.danger + "1F" }}>
+            <XCircle size={18} color={T.danger} />
+            <Text style={{ flex: 1, fontFamily: FONT.bold, fontSize: 14, color: T.danger }}>{error}</Text>
+          </View>
+        ) : null}
+
+        <FloatingLabelInput
+          label="Nuova Password"
+          value={newPassword}
+          onChangeText={setNewPassword}
+          isPassword
+          autoCapitalize="none"
+          autoCorrect={false}
+          forceLight
+        />
+
+        {/* Forza della password */}
+        <View style={{ marginBottom: 14, marginHorizontal: 4, height: 8, borderRadius: 4, overflow: "hidden", backgroundColor: T.bar }}>
+          <View style={{ width: STRENGTH_WIDTHS[passwordStrength], backgroundColor: STRENGTH_COLORS[passwordStrength], height: "100%", borderRadius: 4 }} />
         </View>
 
-        <View className="rounded-xl bg-white p-6 shadow-lg">
-          <View className="mb-4 items-center">
-            <View className="rounded-full bg-blue-100 p-3">
-              <Key size={24} color="#2563EB" />
-            </View>
-          </View>
+        <FloatingLabelInput
+          label="Conferma Password"
+          value={confirmPassword}
+          onChangeText={setConfirmPassword}
+          isPassword
+          autoCapitalize="none"
+          autoCorrect={false}
+          forceLight
+        />
+      </AuthCard>
 
-          <Text className="mb-2 text-center text-2xl font-bold text-gray-900">
-            Reset Password
-          </Text>
-          <Text className="mb-6 text-center text-sm text-gray-600">
-            Inserisci la tua nuova password
-          </Text>
-
-          {error ? (
-            <View className="mb-4 flex-row items-center gap-2 rounded border border-red-400 bg-red-100 px-4 py-2">
-              <XCircle size={16} color="#B91C1C" />
-              <Text className="flex-1 text-sm text-red-700">{error}</Text>
-            </View>
-          ) : null}
-
-          <FloatingLabelInput
-            label="Nuova Password"
-            value={newPassword}
-            onChangeText={setNewPassword}
-            isPassword
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-
-          {/* Password Strength Bar */}
-          <View className="mb-4 h-2 w-full overflow-hidden rounded-full bg-gray-200">
-            <View
-              style={{
-                width: STRENGTH_WIDTHS[passwordStrength],
-                backgroundColor: STRENGTH_COLORS[passwordStrength],
-                height: "100%",
-              }}
-            />
-          </View>
-
-          <FloatingLabelInput
-            label="Conferma Password"
-            value={confirmPassword}
-            onChangeText={setConfirmPassword}
-            isPassword
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-
-          <Pressable
-            onPress={handleSubmit}
-            disabled={isLoading}
-            className="w-full items-center rounded-lg py-3"
-            style={{ backgroundColor: isLoading ? "#9CA3AF" : "#3B82F6" }}
-          >
-            <Text className="font-semibold text-white">
-              {isLoading ? "Attendi..." : "Resetta Password"}
-            </Text>
-          </Pressable>
-        </View>
-      </Animated.View>
-    </ScrollView>
+      <AuthButton T={T} label={isLoading ? "Attendi..." : "Resetta Password"} onPress={handleSubmit} disabled={isLoading} />
+    </AuthScreen>
   );
 }

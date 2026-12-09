@@ -4,7 +4,7 @@ import Skeleton from "./Skeleton";
 /** Placeholder di una riga todo (ListDetail), stessa forma della riga reale a dati caricati. */
 export default function TodoRowSkeleton() {
   return (
-    <View className="flex-row items-center rounded-xl border border-gray-200/50 bg-white/70 px-5 py-4 dark:border-white/20 dark:bg-gray-800/70">
+    <View className="flex-row items-center rounded-[22px] bg-black/5 px-5 py-4 dark:bg-white/10">
       <Skeleton className="mr-4 h-[26px] w-[26px] rounded-md" />
       <Skeleton className="h-7 flex-1 rounded-md" />
     </View>

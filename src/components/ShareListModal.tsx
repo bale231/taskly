@@ -1,154 +1,267 @@
-import { Check, Share2, Users, X } from "lucide-react-native";
-import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { SymbolView } from "expo-symbols";
+import { useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import Avatar from "./Avatar";
 import BubbleModal from "./BubbleModal";
 import GlassSurface from "./GlassSurface";
+import { SheetCard, SheetCaption, SheetTitle } from "./Sheet";
 import { fetchFriends, type Friend } from "../api/friends";
 import { getListShares, shareList, unshareList } from "../api/sharing";
+import { useAlert } from "../context/AlertContext";
 import { useTheme } from "../context/ThemeContext";
+import { FONT, listPalette } from "../design/tokens";
 
 interface ShareListModalProps {
   isOpen: boolean;
   onClose: () => void;
   listId: number;
   listName: string;
+  /** Colore della lista, per il chip col nome (default blu). */
+  listColor?: string;
 }
 
+function friendUser(friend: Friend) {
+  return friend.user ?? friend.friend;
+}
 function friendLabel(friend: Friend): string {
-  const user = friend.user ?? friend.friend;
+  const user = friendUser(friend);
   return user?.full_name || user?.username || friend.full_name || friend.username || "Utente";
 }
-
+function friendUsername(friend: Friend): string | undefined {
+  return friendUser(friend)?.username ?? friend.username;
+}
+function friendPicture(friend: Friend): string | null | undefined {
+  return friendUser(friend)?.profile_picture ?? friend.profile_picture;
+}
 function friendUserId(friend: Friend): number {
-  const user = friend.user ?? friend.friend;
-  return user?.id ?? friend.id;
+  return friendUser(friend)?.id ?? friend.id;
 }
 
-/** Modale di condivisione lista, modellata su MoveTodoModal.tsx. */
-export default function ShareListModal({ isOpen, onClose, listId, listName }: ShareListModalProps) {
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
+/** Condivisione lista: sheet di vetro con ricerca amici e permesso
+ * Modifica/Lettura per ogni persona con cui la lista è condivisa. */
+export default function ShareListModal({ isOpen, onClose, listId, listName, listColor }: ShareListModalProps) {
+  const { tokens: t } = useTheme();
+  const { showAlert } = useAlert();
   const [friends, setFriends] = useState<Friend[]>([]);
-  const [sharedUserIds, setSharedUserIds] = useState<number[]>([]);
+  // user_id -> can_edit per chi ha già accesso.
+  const [shared, setShared] = useState<Record<number, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [busyIds, setBusyIds] = useState<number[]>([]);
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
+    setQuery("");
     setLoading(true);
     Promise.all([fetchFriends(), getListShares(listId)])
       .then(([friendsData, shares]) => {
         setFriends(friendsData);
-        setSharedUserIds(shares.map((s) => s.user_id));
+        setShared(Object.fromEntries(shares.map((s) => [s.user_id, s.can_edit !== false])));
       })
       .catch((err) => console.error("Errore caricamento condivisione:", err))
       .finally(() => setLoading(false));
   }, [isOpen, listId]);
 
-  const handleShare = async (userId: number) => {
+  const withBusy = async (userId: number, fn: () => Promise<void>) => {
     setBusyIds((prev) => [...prev, userId]);
     try {
-      await shareList(listId, userId, true);
-      setSharedUserIds((prev) => [...prev, userId]);
-    } catch (err) {
-      console.error("Errore condivisione lista:", err);
+      await fn();
     } finally {
       setBusyIds((prev) => prev.filter((id) => id !== userId));
     }
   };
 
-  const handleUnshare = async (userId: number) => {
-    setBusyIds((prev) => [...prev, userId]);
-    try {
-      await unshareList(listId, userId);
-      setSharedUserIds((prev) => prev.filter((id) => id !== userId));
-    } catch (err) {
-      console.error("Errore rimozione condivisione:", err);
-    } finally {
-      setBusyIds((prev) => prev.filter((id) => id !== userId));
-    }
-  };
+  /** Invita o cambia permesso: stessa chiamata, il backend la tratta come
+   * "imposta l'accesso"; se rifiuta l'aggiornamento si rifà da zero. */
+  const handleSetAccess = (userId: number, canEdit: boolean) =>
+    withBusy(userId, async () => {
+      try {
+        try {
+          await shareList(listId, userId, canEdit);
+        } catch (err) {
+          if (userId in shared) {
+            await unshareList(listId, userId);
+            await shareList(listId, userId, canEdit);
+          } else {
+            throw err;
+          }
+        }
+        setShared((prev) => ({ ...prev, [userId]: canEdit }));
+      } catch (err) {
+        console.error("Errore condivisione lista:", err);
+        showAlert("error", "Impossibile aggiornare la condivisione");
+      }
+    });
+
+  const handleUnshare = (userId: number) =>
+    withBusy(userId, async () => {
+      try {
+        await unshareList(listId, userId);
+        setShared((prev) => {
+          const next = { ...prev };
+          delete next[userId];
+          return next;
+        });
+      } catch (err) {
+        console.error("Errore rimozione condivisione:", err);
+        showAlert("error", "Impossibile rimuovere la condivisione");
+      }
+    });
+
+  const visibleFriends = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return friends;
+    return friends.filter((f) => `${friendLabel(f)} ${friendUsername(f) ?? ""}`.toLowerCase().includes(q));
+  }, [friends, query]);
+
+  const dot = listPalette(t, listColor).dot;
+  const tint = listPalette(t, listColor).tint;
 
   return (
-    <BubbleModal
-      visible={isOpen}
-      onRequestClose={onClose}
-      contentStyle={{ width: "100%", maxWidth: 384 }}
-    >
-      <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-        <GlassSurface
-          style={StyleSheet.absoluteFill}
-          colorScheme={isDark ? "dark" : "light"}
-          tint={isDark ? "dark" : "light"}
-          intensity={90}
-        />
-
-        <View className="mb-4 flex-row items-center justify-between">
-          <Text className="text-xl font-semibold text-gray-900 dark:text-white">
-            Condividi Lista
-          </Text>
-          <Pressable onPress={onClose} className="rounded-lg p-2">
-            <X size={20} color="#6B7280" />
+    <BubbleModal visible={isOpen} onRequestClose={onClose} variant="bottom" contentStyle={{ width: "100%" }}>
+      <SheetCard maxHeight={640}>
+        <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <SheetTitle size={28}>Condividi</SheetTitle>
+            <View
+              style={{
+                alignSelf: "flex-start",
+                marginTop: 6,
+                maxWidth: "100%",
+                height: 26,
+                borderRadius: 13,
+                paddingHorizontal: 11,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 7,
+                backgroundColor: tint,
+              }}
+            >
+              <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: dot }} />
+              <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: FONT.extrabold, fontSize: 13, color: t.ink }}>
+                {listName}
+              </Text>
+            </View>
+          </View>
+          <Pressable
+            onPress={onClose}
+            style={{
+              minWidth: 76,
+              height: 38,
+              paddingHorizontal: 18,
+              borderRadius: 19,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: t.selBg,
+            }}
+          >
+            <Text style={{ fontFamily: FONT.black, fontSize: 15, color: t.selInk }}>Fine</Text>
           </Pressable>
         </View>
 
-        <View className="mb-4 rounded-lg bg-gray-100 p-3 dark:bg-gray-800">
-          <Text className="mb-1 text-sm text-gray-600 dark:text-gray-400">
-            Stai condividendo:
-          </Text>
-          <Text className="font-semibold text-gray-900 dark:text-white">{listName}</Text>
+        <View
+          style={{
+            marginTop: 16,
+            height: 44,
+            borderRadius: 22,
+            overflow: "hidden",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 14,
+          }}
+        >
+          <GlassSurface
+            style={StyleSheet.absoluteFill}
+            colorScheme={t.dark ? "dark" : "light"}
+            tint={t.dark ? "dark" : "light"}
+            intensity={70}
+          />
+          <SymbolView name="magnifyingglass" size={16} weight="bold" tintColor={t.sub} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Cerca amici"
+            placeholderTextColor={t.sub}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={{ flex: 1, fontFamily: FONT.semibold, fontSize: 15, color: t.ink, paddingVertical: 0 }}
+          />
         </View>
 
-        <Text className="mb-2 text-sm text-gray-600 dark:text-gray-400">
-          Seleziona un amico:
-        </Text>
+        <SheetCaption>Amici</SheetCaption>
 
         {loading ? (
-          <ActivityIndicator size="small" color="#7C3AED" style={{ marginVertical: 24 }} />
+          <ActivityIndicator size="small" color={t.ink} style={{ marginVertical: 28 }} />
         ) : (
-          <ScrollView className="mb-4" style={{ maxHeight: 280 }}>
-            {friends.length === 0 ? (
-              <Text className="py-4 text-center text-gray-500">
-                Nessun amico da invitare
+          <ScrollView style={{ maxHeight: 340 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {visibleFriends.length === 0 ? (
+              <Text style={{ fontFamily: FONT.bold, fontSize: 15, color: t.sub, textAlign: "center", paddingVertical: 24 }}>
+                {friends.length === 0 ? "Nessun amico da invitare" : "Nessun risultato"}
               </Text>
             ) : (
-              friends.map((friend) => {
+              visibleFriends.map((friend) => {
                 const userId = friendUserId(friend);
-                const alreadyShared = sharedUserIds.includes(userId);
                 const busy = busyIds.includes(userId);
+                const isShared = userId in shared;
+                const canEdit = shared[userId];
+                const username = friendUsername(friend);
                 return (
                   <View
                     key={friend.id}
-                    className="mb-2 flex-row items-center justify-between gap-3 rounded-xl bg-white/70 p-3 dark:bg-gray-800/70"
+                    style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 8 }}
                   >
-                    <View className="flex-1 flex-row items-center gap-2">
-                      <Users size={16} color="#7C3AED" />
-                      <Text className="flex-1 font-medium text-gray-900 dark:text-white">
+                    <Avatar picture={friendPicture(friend)} size={40} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={{ fontFamily: FONT.extrabold, fontSize: 15, color: t.ink }}>
                         {friendLabel(friend)}
                       </Text>
+                      {username ? (
+                        <Text numberOfLines={1} style={{ fontFamily: FONT.semibold, fontSize: 12, color: t.sub }}>
+                          @{username}
+                        </Text>
+                      ) : null}
                     </View>
 
                     {busy ? (
-                      <ActivityIndicator size="small" color="#7C3AED" />
-                    ) : alreadyShared ? (
-                      <Pressable
-                        onPress={() => handleUnshare(userId)}
-                        className="flex-row items-center gap-1 rounded-lg bg-green-500/10 border border-green-400/30 px-3 py-2"
-                      >
-                        <Check size={14} color="#16A34A" />
-                        <Text className="text-xs font-medium text-green-600 dark:text-green-400">
-                          Condivisa
-                        </Text>
-                      </Pressable>
+                      <ActivityIndicator size="small" color={t.ink} />
+                    ) : isShared ? (
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <Segmented
+                          value={canEdit ? "edit" : "read"}
+                          onChange={(v) => handleSetAccess(userId, v === "edit")}
+                        />
+                        <Pressable
+                          onPress={() => handleUnshare(userId)}
+                          hitSlop={8}
+                          accessibilityLabel="Rimuovi accesso"
+                          style={{
+                            width: 28,
+                            height: 28,
+                            borderRadius: 14,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            backgroundColor: t.danger + "1F",
+                          }}
+                        >
+                          <SymbolView name="xmark" size={12} weight="heavy" tintColor={t.danger} />
+                        </Pressable>
+                      </View>
                     ) : (
                       <Pressable
-                        onPress={() => handleShare(userId)}
-                        className="flex-row items-center gap-1 rounded-lg bg-purple-100/80 px-3 py-2 dark:bg-purple-900/60"
+                        onPress={() => handleSetAccess(userId, true)}
+                        style={{
+                          height: 32,
+                          paddingHorizontal: 14,
+                          borderRadius: 16,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                          backgroundColor: t.accent,
+                        }}
                       >
-                        <Share2 size={14} color="#7C3AED" />
-                        <Text className="text-xs font-medium text-purple-700 dark:text-purple-300">
-                          Condividi
-                        </Text>
+                        <SymbolView name="person.badge.plus" size={14} weight="bold" tintColor="#FFFFFF" />
+                        <Text style={{ fontFamily: FONT.black, fontSize: 13, color: "#FFFFFF" }}>Invita</Text>
                       </Pressable>
                     )}
                   </View>
@@ -157,11 +270,46 @@ export default function ShareListModal({ isOpen, onClose, listId, listName }: Sh
             )}
           </ScrollView>
         )}
-
-        <Pressable onPress={onClose} className="rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800">
-          <Text className="text-center text-gray-700 dark:text-gray-300">Chiudi</Text>
-        </Pressable>
-      </View>
+      </SheetCard>
     </BubbleModal>
+  );
+}
+
+/** Controllo a due voci Modifica / Lettura. */
+function Segmented({ value, onChange }: { value: "edit" | "read"; onChange: (v: "edit" | "read") => void }) {
+  const { tokens: t } = useTheme();
+  const opt = (v: "edit" | "read", label: string) => {
+    const active = value === v;
+    return (
+      <Pressable
+        key={v}
+        onPress={() => !active && onChange(v)}
+        style={{
+          height: 26,
+          paddingHorizontal: 9,
+          borderRadius: 13,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: active ? t.selBg : "transparent",
+        }}
+      >
+        <Text style={{ fontFamily: FONT.extrabold, fontSize: 11, color: active ? t.selInk : t.sub }} numberOfLines={1}>
+          {label}
+        </Text>
+      </Pressable>
+    );
+  };
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        padding: 2,
+        borderRadius: 15,
+        backgroundColor: t.dark ? "rgba(255,255,255,0.10)" : "rgba(23,23,26,0.07)",
+      }}
+    >
+      {opt("edit", "Modifica")}
+      {opt("read", "Lettura")}
+    </View>
   );
 }

@@ -1,242 +1,339 @@
-import { useEffect } from "react";
-import { Dimensions, Pressable, Text, View } from "react-native";
-import Animated, {
-  FadeIn,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from "react-native-reanimated";
-import { Circle, Mask, Rect, Svg } from "react-native-svg";
+import { BlurView } from "expo-blur";
+import { SymbolView, type SFSymbol } from "expo-symbols";
+import { useEffect, useState } from "react";
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import Animated, { FadeIn, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { TOURS } from "../tours/definitions";
-import { useTour } from "../context/TourContext";
+import { Mask, Rect, Svg } from "react-native-svg";
 import { useTheme } from "../context/ThemeContext";
+import { useTour, type TargetRect } from "../context/TourContext";
+import { FONT, LIGHT } from "../design/tokens";
+import { emitUi } from "../services/uiBus";
+import { TOURS, type FixedRect } from "../tours/definitions";
+import GlassSurface from "./GlassSurface";
 
-const PADDING = 10;
+// ───────────────────────────────────────────────────────────────────────────
+// STIME DA VERIFICARE SUL DISPOSITIVO.
+// I pulsanti dell'intestazione nativa e la tab bar sono elementi di sistema:
+// non si possono misurare con un ref, quindi la loro posizione è calcolata da
+// queste costanti (iOS 26: pulsanti 44pt a destra, barra schede flottante).
+// Se il buco non combacia con il pulsante, si aggiustano solo qui.
+// ───────────────────────────────────────────────────────────────────────────
+const HEADER_ITEM = 44;
+const HEADER_GAP = 10.7;
+const HEADER_MARGIN_RIGHT = 16;
+/** Centro verticale dei pulsanti = insets.top + questo valore. */
+const HEADER_CENTER_Y = 22;
+const TAB_CENTER_FROM_BOTTOM = 14;
+const TAB_SIDE_MARGIN = 32;
+const TAB_W = 76;
+const TAB_H = 56;
+
+/** Respiro attorno al bersaglio: più stretto per i pulsanti stimati. */
+const PAD_MEASURED = 8;
+const PAD_FIXED = 4;
+/** Dopo quanto un bersaglio senza rettangolo si rassegna alla card centrata. */
+const TARGET_TIMEOUT_MS = 900;
+
+const VEIL = "rgba(23,23,26,0.62)";
+const VEIL_FULL = "rgba(23,23,26,0.88)";
+
+/** Ingresso della card: solo traslazione, mai opacità (un antenato con
+ * opacità animata spegnerebbe il Liquid Glass della card). */
+const cardEntering = () => {
+  "worklet";
+  return {
+    initialValues: { transform: [{ translateY: 18 }] },
+    animations: { transform: [{ translateY: withTiming(0, { duration: 300 }) }] },
+  };
+};
+
+function resolveFixed(
+  f: FixedRect,
+  width: number,
+  height: number,
+  insets: { top: number; bottom: number }
+): TargetRect {
+  if ("headerRight" in f) {
+    const cx = width - HEADER_MARGIN_RIGHT - HEADER_ITEM / 2 - f.headerRight * (HEADER_ITEM + HEADER_GAP);
+    const cy = insets.top + HEADER_CENTER_Y;
+    return { x: cx - HEADER_ITEM / 2, y: cy - HEADER_ITEM / 2, width: HEADER_ITEM, height: HEADER_ITEM };
+  }
+  const cx = TAB_SIDE_MARGIN + ((width - TAB_SIDE_MARGIN * 2) * (f.tab + 0.5)) / f.of;
+  const cy = height - insets.bottom - TAB_CENTER_FROM_BOTTOM;
+  return { x: cx - TAB_W / 2, y: cy - TAB_H / 2, width: TAB_W, height: TAB_H };
+}
 
 /**
- * Overlay globale del tour attivo. Due modalità:
- *  - Step introduttivo (senza targetId, tipicamente il primo di "welcome"):
- *    schermata scura a tutto schermo, centrata, con titolo/descrizione
- *    grandi e i due bottoni "Inizia il tour"/"Salta il tutorial" — nessun
- *    elemento da evidenziare ancora.
- *  - Step normale: sfondo scuro con un "buco" ritagliato attorno al target
- *    corrente (via maschera SVG), un anello pulsante, e una card con
- *    titolo/descrizione/progresso/bottone "Salta" vicino al target.
- * Va montato una sola volta, vicino alla radice dell'app (dopo il
- * NavigationContainer, così sta sopra ogni schermata, e sopravvive alla
- * navigazione automatica tra schermate durante un tour multi-pagina).
+ * Overlay globale del tour attivo, montato una volta sola vicino alla radice.
+ *  - Passo "welcome"/"finish": schermata intera con velo scuro e blur.
+ *  - Passo con bersaglio (misurato o stimato): velo con buco + anello bianco e
+ *    card di vetro con barra di avanzamento, Salta / Indietro / Avanti.
+ *  - Bersaglio non disponibile entro ~900 ms: card centrata, senza buco.
  */
 export default function TourOverlay() {
-  const { activeTourId, activeStepIndex, activeRect, nextStep, skipTour } = useTour();
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
+  const { activeTourId, activeStepIndex, activeRect, nextStep, prevStep, skipTour } = useTour();
+  const { tokens: t } = useTheme();
   const insets = useSafeAreaInsets();
-  const { width: screenWidth, height: screenHeight } = Dimensions.get("window");
+  const { width, height } = useWindowDimensions();
 
-  const ringScale = useSharedValue(1);
-  const ringOpacity = useSharedValue(0.55);
-
+  const stepKey = activeTourId ? `${activeTourId}:${activeStepIndex}` : null;
+  const [waitedKey, setWaitedKey] = useState<string | null>(null);
   useEffect(() => {
-    if (!activeRect) return;
-    ringScale.value = 1;
-    ringOpacity.value = 0.55;
-    ringScale.value = withRepeat(
-      withSequence(withTiming(1.45, { duration: 900 }), withTiming(1, { duration: 0 })),
-      -1,
-      false
-    );
-    ringOpacity.value = withRepeat(
-      withSequence(withTiming(0, { duration: 900 }), withTiming(0.55, { duration: 0 })),
-      -1,
-      false
-    );
-  }, [activeRect, ringScale, ringOpacity]);
+    if (!stepKey) return;
+    const timer = setTimeout(() => setWaitedKey(stepKey), TARGET_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [stepKey]);
 
-  const ringStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: ringScale.value }],
-    opacity: ringOpacity.value,
-  }));
-
-  if (!activeTourId) return null;
+  if (!activeTourId || !stepKey) return null;
 
   const tour = TOURS[activeTourId];
   const step = tour.steps[activeStepIndex];
-  const isLastStep = activeStepIndex === tour.steps.length - 1;
-  const isIntroStep = !step.targetId;
+  const total = tour.steps.length;
 
-  if (isIntroStep) {
+  if (step.screen) {
     return (
-      <Animated.View
-        entering={FadeIn.duration(250)}
-        pointerEvents="box-none"
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: "rgba(0,0,0,0.82)",
-          alignItems: "center",
-          justifyContent: "center",
-          paddingHorizontal: 32,
+      <FullScreenStep
+        key={stepKey}
+        kind={step.screen}
+        title={step.title}
+        description={step.description}
+        onPrimary={() => {
+          if (step.screen === "welcome") {
+            nextStep();
+          } else {
+            skipTour();
+            emitUi("newList");
+          }
         }}
-      >
-        <Text
-          style={{ fontSize: 24, fontWeight: "800", textAlign: "center", marginBottom: 14, color: "#FFFFFF" }}
-        >
-          {step.title}
-        </Text>
-        <Text
-          style={{ fontSize: 15, lineHeight: 22, textAlign: "center", color: "rgba(255,255,255,0.85)" }}
-        >
-          {step.description}
-        </Text>
-
-        <View style={{ marginTop: 32, width: "100%", gap: 12 }}>
-          <Pressable
-            onPress={nextStep}
-            style={{
-              backgroundColor: "#3B82F6",
-              borderRadius: 14,
-              paddingVertical: 14,
-              alignItems: "center",
-            }}
-          >
-            <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "700" }}>Inizia il tour</Text>
-          </Pressable>
-          <Pressable onPress={skipTour} style={{ paddingVertical: 10, alignItems: "center" }} hitSlop={8}>
-            <Text style={{ color: "rgba(255,255,255,0.7)", fontSize: 14 }}>Salta il tutorial</Text>
-          </Pressable>
-        </View>
-      </Animated.View>
+        onSkip={skipTour}
+      />
     );
   }
 
-  if (!activeRect) return null;
+  const fixed = step.fixedRect ? resolveFixed(step.fixedRect, width, height, insets) : null;
+  const rect = fixed ?? activeRect;
+  const pad = fixed ? PAD_FIXED : PAD_MEASURED;
+  const waitingForTarget = !!(step.targetId || step.fixedRect) && !rect && waitedKey !== stepKey;
+  // Ancora in attesa del rettangolo: nessun flash di card nel posto sbagliato.
+  if (waitingForTarget) return <View pointerEvents="auto" style={StyleSheet.absoluteFill} />;
 
-  const holeX = activeRect.x - PADDING;
-  const holeY = activeRect.y - PADDING;
-  const holeWidth = activeRect.width + PADDING * 2;
-  const holeHeight = activeRect.height + PADDING * 2;
-  const isWide = holeWidth > holeHeight * 1.3;
-  const holeCenterX = holeX + holeWidth / 2;
-  const holeCenterY = holeY + holeHeight / 2;
-  const holeRadius = Math.max(holeWidth, holeHeight) / 2;
+  const hole = rect
+    ? { x: rect.x - pad, y: rect.y - pad, w: rect.width + pad * 2, h: rect.height + pad * 2 }
+    : null;
+  const holeRadius = hole ? Math.min(26, Math.min(hole.w, hole.h) / 2) : 0;
 
-  // La card va sopra il target se questo è nella metà inferiore dello
-  // schermo, altrimenti sotto — per non finire mai fuori schermo o dietro
-  // la gesture bar/notch.
-  const targetCenterY = activeRect.y + activeRect.height / 2;
-  const cardBelow = targetCenterY < screenHeight / 2;
-  const cardTop = cardBelow ? Math.max(holeY + holeHeight + 24, insets.top + 16) : undefined;
-  const cardBottom = !cardBelow ? Math.max(screenHeight - holeY + 24, insets.bottom + 16) : undefined;
+  // Card sopra il bersaglio se questo sta nella metà bassa dello schermo,
+  // sotto altrimenti; senza bersaglio, al centro.
+  let cardPos: { top?: number; bottom?: number } | null = null;
+  if (hole) {
+    const below = hole.y + hole.h / 2 < height / 2;
+    cardPos = below
+      ? { top: Math.max(hole.y + hole.h + 16, insets.top + 16) }
+      : { bottom: Math.max(height - hole.y + 16, insets.bottom + 16) };
+  }
+
+  const isLast = activeStepIndex === total - 1;
+  const ghostBg = t.dark ? "rgba(255,255,255,0.12)" : "rgba(23,23,26,0.07)";
 
   return (
-    <View
-      pointerEvents="box-none"
-      style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
-    >
-      <Svg width={screenWidth} height={screenHeight} style={{ position: "absolute" }}>
-        <Mask id="tourMask">
-          <Rect x={0} y={0} width={screenWidth} height={screenHeight} fill="white" />
-          {isWide ? (
-            <Rect x={holeX} y={holeY} width={holeWidth} height={holeHeight} rx={16} fill="black" />
-          ) : (
-            <Circle cx={holeCenterX} cy={holeCenterY} r={holeRadius} fill="black" />
-          )}
-        </Mask>
-        <Rect
-          x={0}
-          y={0}
-          width={screenWidth}
-          height={screenHeight}
-          fill="rgba(0,0,0,0.7)"
-          mask="url(#tourMask)"
-        />
-      </Svg>
-
-      {/* Anello pulsante attorno al buco */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          ringStyle,
-          {
-            position: "absolute",
-            left: holeCenterX - holeRadius - 4,
-            top: holeCenterY - holeRadius - 4,
-            width: (holeRadius + 4) * 2,
-            height: (holeRadius + 4) * 2,
-            borderRadius: isWide ? 20 : holeRadius + 4,
-            borderWidth: 2,
-            borderColor: "#FFFFFF",
-          },
-        ]}
-      />
+    <View pointerEvents="auto" style={StyleSheet.absoluteFill}>
+      <Animated.View key={`veil-${stepKey}`} entering={FadeIn.duration(220)} style={StyleSheet.absoluteFill} pointerEvents="none">
+        {hole ? (
+          <Svg width={width} height={height}>
+            <Mask id="tourMask">
+              <Rect x={0} y={0} width={width} height={height} fill="white" />
+              <Rect x={hole.x} y={hole.y} width={hole.w} height={hole.h} rx={holeRadius} fill="black" />
+            </Mask>
+            <Rect x={0} y={0} width={width} height={height} fill={VEIL} mask="url(#tourMask)" />
+          </Svg>
+        ) : (
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: VEIL }]} />
+        )}
+        {hole ? (
+          <View
+            style={{
+              position: "absolute",
+              left: hole.x,
+              top: hole.y,
+              width: hole.w,
+              height: hole.h,
+              borderRadius: holeRadius,
+              borderWidth: 3,
+              borderColor: "rgba(255,255,255,0.95)",
+            }}
+          />
+        ) : null}
+      </Animated.View>
 
       <View
-        style={{
-          position: "absolute",
-          left: 20,
-          right: 20,
-          top: cardTop,
-          bottom: cardBottom,
-          borderRadius: 16,
-          padding: 18,
-          backgroundColor: isDark ? "#1F2937" : "#FFFFFF",
-          shadowColor: "#000",
-          shadowOffset: { width: 0, height: 6 },
-          shadowOpacity: 0.3,
-          shadowRadius: 12,
-          elevation: 10,
-        }}
+        pointerEvents="box-none"
+        style={[
+          { position: "absolute", left: 14, right: 14 },
+          cardPos ?? { top: 0, bottom: 0, justifyContent: "center" },
+        ]}
       >
-        <Text
-          style={{ fontSize: 17, fontWeight: "700", marginBottom: 6 }}
-          className="text-gray-900 dark:text-white"
+        <Animated.View
+          key={`card-${stepKey}`}
+          entering={cardEntering}
+          style={{ borderRadius: 28, overflow: "hidden", padding: 16 }}
         >
-          {step.title}
-        </Text>
-        <Text style={{ fontSize: 14, lineHeight: 20 }} className="text-gray-600 dark:text-gray-300">
-          {step.description}
-        </Text>
-
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginTop: 16,
-          }}
-        >
-          <View style={{ flexDirection: "row", gap: 5 }}>
-            {tour.steps.map((_, i) => (
+          <GlassSurface
+            style={StyleSheet.absoluteFill}
+            colorScheme={t.dark ? "dark" : "light"}
+            tint={t.dark ? "dark" : "light"}
+            intensity={90}
+          />
+          <View style={{ flexDirection: "row", gap: 4, marginBottom: 12 }}>
+            {Array.from({ length: total }).map((_, i) => (
               <View
                 key={i}
                 style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: i === activeStepIndex ? "#3B82F6" : isDark ? "#4B5563" : "#D1D5DB",
+                  flex: 1,
+                  height: 4,
+                  borderRadius: 2,
+                  backgroundColor: i <= activeStepIndex ? t.ink : t.bar,
                 }}
               />
             ))}
           </View>
+          <Text
+            style={{
+              fontFamily: FONT.extrabold,
+              fontSize: 11,
+              letterSpacing: 0.8,
+              textTransform: "uppercase",
+              color: t.sub,
+            }}
+          >
+            {`Passo ${activeStepIndex + 1} di ${total}`}
+          </Text>
+          <Text style={{ fontFamily: FONT.black, fontSize: 19, letterSpacing: -0.3, color: t.ink, marginTop: 2 }}>
+            {step.title}
+          </Text>
+          <Text style={{ fontFamily: FONT.semibold, fontSize: 14, lineHeight: 20, color: t.sub, marginTop: 4 }}>
+            {step.description}
+          </Text>
 
-          <View style={{ flexDirection: "row", gap: 16 }}>
-            <Pressable onPress={skipTour} hitSlop={8}>
-              <Text className="text-sm text-gray-500 dark:text-gray-400">Salta il tutorial</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 14 }}>
+            <Pressable onPress={skipTour} hitSlop={8} style={{ flex: 1 }}>
+              <Text numberOfLines={1} style={{ fontFamily: FONT.extrabold, fontSize: 13, color: t.sub }}>
+                Salta
+              </Text>
             </Pressable>
-            <Pressable onPress={nextStep} hitSlop={8}>
-              <Text className="text-sm font-semibold text-blue-600">
-                {isLastStep ? "Fine" : "Avanti"}
+            {activeStepIndex > 0 ? (
+              <Pressable onPress={prevStep} style={[buttonBase, { backgroundColor: ghostBg }]}>
+                <Text numberOfLines={1} style={{ fontFamily: FONT.extrabold, fontSize: 14, color: t.ink }}>
+                  Indietro
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable onPress={nextStep} style={[buttonBase, { backgroundColor: t.selBg }]}>
+              <Text numberOfLines={1} style={{ fontFamily: FONT.black, fontSize: 14, color: t.selInk }}>
+                {isLast ? "Fine" : "Avanti"}
               </Text>
             </Pressable>
           </View>
-        </View>
+        </Animated.View>
       </View>
+    </View>
+  );
+}
+
+const buttonBase = {
+  width: 92,
+  height: 38,
+  borderRadius: 19,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+};
+
+const FEATURES: { symbol: SFSymbol; bg: string; color: string; text: string }[] = [
+  { symbol: "folder", bg: "#E2EAFD", color: "#2F5FE3", text: "Liste colorate e categorie" },
+  { symbol: "person.2", bg: "#DDF1E4", color: "#1E8449", text: "Condividi con gli amici" },
+  { symbol: "sparkles", bg: "#ECE5FA", color: "#6A43D4", text: "Assistente con intelligenza artificiale" },
+];
+
+/** Schermata intera del tour: benvenuto (con i punti forti) o finale. Il
+ * velo si dissolve; il contenuto entra solo traslando (ha vetro dentro). */
+function FullScreenStep({
+  kind,
+  title,
+  description,
+  onPrimary,
+  onSkip,
+}: {
+  kind: "welcome" | "finish";
+  title: string;
+  description: string;
+  onPrimary: () => void;
+  onSkip: () => void;
+}) {
+  const welcome = kind === "welcome";
+  return (
+    <View pointerEvents="auto" style={StyleSheet.absoluteFill}>
+      <Animated.View entering={FadeIn.duration(250)} style={StyleSheet.absoluteFill} pointerEvents="none">
+        {Platform.OS === "ios" ? <BlurView style={StyleSheet.absoluteFill} intensity={40} tint="dark" /> : null}
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: VEIL_FULL }]} />
+      </Animated.View>
+
+      <Animated.View
+        entering={cardEntering}
+        style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 28 }}
+      >
+        <View style={{ width: 72, height: 72, borderRadius: 36, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
+          <GlassSurface style={StyleSheet.absoluteFill} colorScheme="light" tint="light" intensity={90} />
+          <SymbolView name="checkmark" size={32} weight="bold" tintColor={LIGHT.ink} />
+        </View>
+        <Text
+          style={{ fontFamily: FONT.black, fontSize: 30, letterSpacing: -0.6, color: "#FFFFFF", textAlign: "center", marginTop: 18 }}
+        >
+          {title}
+        </Text>
+        <Text
+          style={{ fontFamily: FONT.semibold, fontSize: 15, lineHeight: 21, color: "rgba(255,255,255,0.85)", textAlign: "center", marginTop: 8 }}
+        >
+          {description}
+        </Text>
+
+        {welcome ? (
+          <View style={{ width: "100%", marginTop: 24, borderRadius: 26, overflow: "hidden", padding: 16, gap: 12 }}>
+            <GlassSurface style={StyleSheet.absoluteFill} colorScheme="light" tint="light" intensity={90} />
+            {FEATURES.map((f) => (
+              <View key={f.symbol} style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <View
+                  style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: f.bg, alignItems: "center", justifyContent: "center" }}
+                >
+                  <SymbolView name={f.symbol} size={19} weight="semibold" tintColor={f.color} />
+                </View>
+                <Text style={{ flex: 1, fontFamily: FONT.extrabold, fontSize: 14, lineHeight: 18, color: LIGHT.ink }}>{f.text}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        <Pressable
+          onPress={onPrimary}
+          style={{
+            width: "100%",
+            height: 50,
+            borderRadius: 25,
+            backgroundColor: "#FFFFFF",
+            alignItems: "center",
+            justifyContent: "center",
+            marginTop: welcome ? 22 : 28,
+          }}
+        >
+          <Text numberOfLines={1} style={{ fontFamily: FONT.black, fontSize: 15, color: LIGHT.ink }}>
+            {welcome ? "Inizia il tour" : "Crea la prima lista"}
+          </Text>
+        </Pressable>
+        {welcome ? (
+          <Pressable onPress={onSkip} hitSlop={10} style={{ marginTop: 14 }}>
+            <Text style={{ fontFamily: FONT.extrabold, fontSize: 14, color: "rgba(255,255,255,0.8)" }}>Salta il tutorial</Text>
+          </Pressable>
+        ) : null}
+      </Animated.View>
     </View>
   );
 }

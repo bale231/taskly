@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { kv } from "../services/kv";
 import {
   createContext,
   useCallback,
@@ -45,6 +45,8 @@ interface TourContextType {
   /** Passa allo step successivo, o chiude il tour se era l'ultimo. Se lo
    * step successivo richiede una navigazione, la esegue prima di mostrarlo. */
   nextStep: () => void;
+  /** Torna allo step precedente (nessun effetto al primo step). */
+  prevStep: () => void;
   /** Salta l'intero tour corrente, marcandolo come completato. */
   skipTour: () => void;
   /** Il componente target chiama questa per riportare la propria posizione
@@ -64,36 +66,19 @@ export const useTour = () => {
 };
 
 export function TourProvider({ children }: { children: ReactNode }) {
-  const [completedTours, setCompletedTours] = useState<Set<TourId>>(new Set());
-  const [rehydrated, setRehydrated] = useState(false);
+  // Lettura sincrona dallo storage: lo stato dei tour è già noto al primo
+  // render, quindi il tour di benvenuto non deve più aspettare una
+  // "rehydration" asincrona prima di poter partire.
+  const [completedTours, setCompletedTours] = useState<Set<TourId>>(
+    () => new Set(kv.getJSON<TourId[]>(STORAGE_KEY) ?? [])
+  );
+  const rehydrated = true;
   const [activeTourId, setActiveTourId] = useState<TourId | null>(null);
   const [activeStepIndex, setActiveStepIndex] = useState(0);
   const [activeRect, setActiveRect] = useState<TargetRect | null>(null);
-  // Persistito solo dopo il rehydrate iniziale, per non sovrascrivere lo
-  // storage con un Set vuoto prima ancora di aver letto quello salvato.
-  const hasRehydratedRef = useRef(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_KEY)
-      .then((raw) => {
-        if (raw) {
-          try {
-            const ids = JSON.parse(raw) as TourId[];
-            setCompletedTours(new Set(ids));
-          } catch {
-            // Storage corrotto: si riparte da zero, non blocca l'app.
-          }
-        }
-      })
-      .finally(() => {
-        hasRehydratedRef.current = true;
-        setRehydrated(true);
-      });
-  }, []);
-
-  useEffect(() => {
-    if (!hasRehydratedRef.current) return;
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(completedTours))).catch(() => {});
+    kv.setJSON(STORAGE_KEY, Array.from(completedTours));
   }, [completedTours]);
 
   const activeTargetId =
@@ -138,6 +123,12 @@ export function TourProvider({ children }: { children: ReactNode }) {
     setActiveRect(null);
   }, [activeTourId, activeStepIndex, finishTour]);
 
+  const prevStep = useCallback(() => {
+    if (!activeTourId || activeStepIndex === 0) return;
+    setActiveStepIndex(activeStepIndex - 1);
+    setActiveRect(null);
+  }, [activeTourId, activeStepIndex]);
+
   const skipTour = useCallback(() => {
     if (!activeTourId) return;
     finishTour(activeTourId);
@@ -156,7 +147,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
     setActiveTourId(null);
     setActiveStepIndex(0);
     setActiveRect(null);
-    await AsyncStorage.removeItem(STORAGE_KEY);
+    kv.remove(STORAGE_KEY);
   }, []);
 
   return (
@@ -169,6 +160,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
         activeTargetId,
         startTour,
         nextStep,
+        prevStep,
         skipTour,
         reportTargetRect,
         resetAllTours,

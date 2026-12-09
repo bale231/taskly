@@ -22,17 +22,6 @@
       },
       "appleTeamId": "YN96LN9GSB"
     },
-    "android": {
-      "package": "com.bale231.taskly",
-      "adaptiveIcon": {
-        "backgroundColor": "#FFFFFF",
-        "foregroundImage": "./assets/android-icon-taskly.png"
-      },
-      "predictiveBackGestureEnabled": false
-    },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    },
     "plugins": [
       [
         "expo-splash-screen",
@@ -42,18 +31,31 @@
           "backgroundColor": "#F6F4F0",
           "dark": {
             "backgroundColor": "#F6F4F0"
-          },
-          "android": {
-            "image": "./assets/android-icon-taskly.png",
-            "backgroundColor": "#F6F4F0",
-            "dark": {
-              "backgroundColor": "#F6F4F0"
-            }
           }
         }
       ],
       "expo-audio",
-      "./plugins/siri"
+      "./plugins/siri",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "enableSceneSupport": true
+          }
+        }
+      ],
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./node_modules/@expo-google-fonts/nunito/500Medium/Nunito_500Medium.ttf",
+            "./node_modules/@expo-google-fonts/nunito/600SemiBold/Nunito_600SemiBold.ttf",
+            "./node_modules/@expo-google-fonts/nunito/700Bold/Nunito_700Bold.ttf",
+            "./node_modules/@expo-google-fonts/nunito/800ExtraBold/Nunito_800ExtraBold.ttf",
+            "./node_modules/@expo-google-fonts/nunito/900Black/Nunito_900Black.ttf"
+          ]
+        }
+      ]
     ],
     "extra": {
       "eas": {
@@ -76,6 +78,9 @@
           }
         }
       }
-    }
+    },
+    "platforms": [
+      "ios"
+    ]
   }
 }

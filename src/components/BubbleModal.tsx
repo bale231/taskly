@@ -1,6 +1,6 @@
 import { BlurView } from "expo-blur";
 import { useEffect, useState } from "react";
-import { Modal, Pressable, StyleSheet, type ModalProps, type ViewStyle } from "react-native";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, type ModalProps, type ViewStyle } from "react-native";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
@@ -25,7 +25,7 @@ type BubbleModalProps = {
    * "bottom": sheet ancorato in basso con slide-up elastico.
    * Componente unico per ogni modale dell'app: cambia solo il contenuto.
    */
-  variant?: "center" | "bottom";
+  variant?: "center" | "bottom" | "popover";
 };
 
 /**
@@ -52,7 +52,7 @@ export default function BubbleModal({
   // non è finita, altrimenti la chiusura sarebbe istantanea e non animata.
   const [shouldRender, setShouldRender] = useState(visible);
   const overlayOpacity = useSharedValue(0);
-  const scale = useSharedValue(variant === "center" ? 0.9 : 1);
+  const scale = useSharedValue(variant === "bottom" ? 1 : 0.9);
   const translateY = useSharedValue(variant === "bottom" ? 80 : 0);
 
   useEffect(() => {
@@ -96,7 +96,7 @@ export default function BubbleModal({
     // Senza transformOrigin esplicito, lo scale durante il pop-in si ancora
     // all'angolo invece che al centro (visibile come contenuto "spostato a
     // sinistra" mentre l'animazione è in corso, con width in percentuale).
-    transformOrigin: "50% 50%",
+    transformOrigin: variant === "popover" ? "85% 0%" : "50% 50%",
     transform: variant === "bottom" ? [{ translateY: translateY.value }] : [{ scale: scale.value }],
   }));
 
@@ -116,9 +116,9 @@ export default function BubbleModal({
         style={[
           {
             flex: 1,
-            alignItems: "center",
-            justifyContent: variant === "bottom" ? "flex-end" : "center",
-            padding: variant === "bottom" ? 0 : 16,
+            alignItems: variant === "popover" ? "flex-end" : "center",
+            justifyContent: variant === "bottom" ? "flex-end" : variant === "popover" ? "flex-start" : "center",
+            padding: variant === "bottom" ? 0 : variant === "popover" ? 12 : 16,
           },
           overlayStyle,
         ]}
@@ -137,9 +137,18 @@ export default function BubbleModal({
           style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
           onPress={closeOnOverlayPress ? onRequestClose : undefined}
         />
-        <Animated.View style={[contentStyle, contentAnimStyle]} pointerEvents="box-none">
-          {children}
-        </Animated.View>
+        {/* Gli sheet in basso salgono sopra la tastiera (campi di testo
+            dentro lo sheet: Nuova lista, Cerca amici...). */}
+        <KeyboardAvoidingView
+          enabled={variant === "bottom"}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          style={{ width: "100%", alignItems: variant === "popover" ? "flex-end" : "center", justifyContent: "flex-end" }}
+          pointerEvents="box-none"
+        >
+          <Animated.View style={[contentStyle, contentAnimStyle]} pointerEvents="box-none">
+            {children}
+          </Animated.View>
+        </KeyboardAvoidingView>
 
         {/* Un <Modal> nativo RN è una finestra separata: un alert renderizzato
             fuori (es. in App.tsx) finiva sempre sotto il blur di questa

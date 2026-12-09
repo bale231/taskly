@@ -1,51 +1,39 @@
 import * as ImagePicker from "expo-image-picker";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import {
-  Bell,
-  BellOff,
-  Globe,
-  HelpCircle,
-  Key,
-  LogOut,
-  Pencil,
-  X,
-} from "lucide-react-native";
-import { useEffect, useState } from "react";
+import { SymbolView, type SFSymbol } from "expo-symbols";
+import { useEffect, useLayoutEffect, useState } from "react";
 import {
   ActivityIndicator,
-  Image,
   Linking,
   Pressable,
+  ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
-import Animated, {
-  interpolate,
-  interpolateColor,
-  useAnimatedScrollHandler,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   deactivateAccount,
   getCurrentUserJWT,
   logout,
+  requestPasswordReset,
+  sendVerificationEmail,
   updateNotificationPreferences,
   updateProfile,
 } from "../api/auth";
-import { requestPasswordReset } from "../api/auth";
-import BottomNav from "../components/BottomNav";
+import Avatar from "../components/Avatar";
 import BubbleModal from "../components/BubbleModal";
 import GlassSurface from "../components/GlassSurface";
-import Navbar, { NAVBAR_BASE_HEIGHT } from "../components/Navbar";
+import PaperBackdrop from "../components/PaperBackdrop";
+import { GlassCircle, SheetButton, SheetCard, SheetSub, SheetTitle } from "../components/Sheet";
 import { useAlert } from "../context/AlertContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTour } from "../context/TourContext";
+import { FONT } from "../design/tokens";
+import { navigationRef } from "../navigation/navigationRef";
 import type { RootStackParamList } from "../navigation/types";
+import { confirmDestructive } from "../services/confirm";
 import { getAnyAppCache, setAppCache } from "../services/storage";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Profile">;
@@ -57,7 +45,49 @@ interface ProfileUser {
   push_notifications_enabled?: boolean;
 }
 
-const AVATAR_BASE_URL = "https://bale231.pythonanywhere.com";
+function Row({
+  icon,
+  color,
+  text,
+  onPress,
+  danger,
+  trailing,
+  disabled,
+  chevron,
+}: {
+  icon: SFSymbol;
+  /** Colore del quadratino dell'icona. */
+  color: string;
+  text: string;
+  onPress?: () => void;
+  danger?: boolean;
+  trailing?: React.ReactNode;
+  disabled?: boolean;
+  chevron?: boolean;
+}) {
+  const { tokens: t } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled || !onPress}
+      style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, height: 56, opacity: disabled ? 0.5 : 1 }}
+    >
+      <View style={{ width: 32, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: color }}>
+        <SymbolView name={icon} size={17} weight="semibold" tintColor="#FFFFFF" />
+      </View>
+      <Text style={{ flex: 1, fontFamily: FONT.bold, fontSize: 16, color: danger ? t.danger : t.ink }} numberOfLines={1}>
+        {text}
+      </Text>
+      {trailing}
+      {chevron ? <SymbolView name="chevron.right" size={13} weight="bold" tintColor={t.sub} /> : null}
+    </Pressable>
+  );
+}
+
+function Sep() {
+  const { tokens: t } = useTheme();
+  return <View style={{ height: StyleSheet.hairlineWidth, marginLeft: 58, backgroundColor: t.line }} />;
+}
 
 /**
  * Il polyfill `fetch`/FormData di Expo SDK 57 ha sostituito quello di React
@@ -92,21 +122,16 @@ async function uriToBlob(uri: string, fallbackName: string, fallbackType: string
  * viene implementata.
  */
 export default function ProfileScreen({ navigation }: Props) {
-  const { theme } = useTheme();
+  const { theme, setTheme, tokens: t } = useTheme();
   const isDark = theme === "dark";
-  const insets = useSafeAreaInsets();
   const { showAlert } = useAlert();
   const { resetAllTours } = useTour();
   const [user, setUser] = useState<ProfileUser | null>(null);
   const [loading, setLoading] = useState(true);
-  const scrollY = useSharedValue(0);
-  const onScroll = useAnimatedScrollHandler((event) => {
-    scrollY.value = event.contentOffset.y;
-  });
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
-  const [editMode, setEditMode] = useState(false);
+  const [showEdit, setShowEdit] = useState(false);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const [avatarAsset, setAvatarAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [clearPicture, setClearPicture] = useState(false);
@@ -115,35 +140,7 @@ export default function ProfileScreen({ navigation }: Props) {
   const [togglingPush, setTogglingPush] = useState(false);
 
   const [showResetModal, setShowResetModal] = useState(false);
-  const [showDeactivateModal, setShowDeactivateModal] = useState(false);
-
-  // Transizione smooth quando si attiva/disattiva "Modifica profilo": prima
-  // gli input e il bottone Salva passavano da disabilitati ad abilitati di
-  // scatto (solo cambio di className), ora sfumano.
-  const editProgress = useSharedValue(0);
-  useEffect(() => {
-    editProgress.value = withTiming(editMode ? 1 : 0, { duration: 220 });
-  }, [editMode, editProgress]);
-
-  const fieldStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(editProgress.value, [0, 1], [0.6, 1]),
-  }));
-
-  const saveButtonStyle = useAnimatedStyle(() => ({
-    backgroundColor: interpolateColor(
-      editProgress.value,
-      [0, 1],
-      [isDark ? "#374151" : "#E5E7EB", isDark ? "rgba(22,163,74,0.2)" : "rgba(34,197,94,0.2)"]
-    ),
-  }));
-
-  const saveTextStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(
-      editProgress.value,
-      [0, 1],
-      ["#9CA3AF", isDark ? "#4ADE80" : "#16A34A"]
-    ),
-  }));
+  const [sendingVerification, setSendingVerification] = useState(false);
 
   const applyUser = (data: ProfileUser) => {
     setUser(data);
@@ -240,7 +237,7 @@ export default function ProfileScreen({ navigation }: Props) {
   };
 
   const handleSave = async () => {
-    setEditMode(false);
+    setShowEdit(false);
 
     try {
       const formData = new FormData();
@@ -310,13 +307,18 @@ export default function ProfileScreen({ navigation }: Props) {
   };
 
   const handleDeactivate = async () => {
-    setShowDeactivateModal(false);
+    const ok = await confirmDestructive({
+      message: "Sei sicuro di voler disattivare il tuo account?",
+      confirmLabel: "Disattiva account",
+      dark: t.dark,
+    });
+    if (!ok) return;
     const res = await deactivateAccount();
     if (res.message === "Account disattivato") {
       showAlert("success", "Account disattivato correttamente.");
       setTimeout(async () => {
         await logout();
-        navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+        navigationRef.reset({ index: 0, routes: [{ name: "Login" }] });
       }, 2000);
     } else {
       showAlert("error", "Errore nella disattivazione dell'account");
@@ -325,291 +327,235 @@ export default function ProfileScreen({ navigation }: Props) {
 
   const handleLogout = async () => {
     await logout();
-    navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+    navigationRef.reset({ index: 0, routes: [{ name: "Login" }] });
+  };
+
+  const handleResendVerification = async () => {
+    setSendingVerification(true);
+    try {
+      const res = await sendVerificationEmail();
+      if (res?.error) showAlert("error", res.error);
+      else showAlert("success", res?.message || "Email di verifica inviata! Controlla la tua casella di posta.");
+    } catch {
+      showAlert("error", "Errore di connessione");
+    } finally {
+      setSendingVerification(false);
+    }
+  };
+
+  // Nessun pulsante nell'intestazione: "Modifica" sta nella scheda del profilo.
+  useLayoutEffect(() => {
+    navigation.setOptions({ unstable_headerRightItems: () => [] });
+  }, [navigation]);
+
+  const cancelEdit = () => {
+    setShowEdit(false);
+    if (user) {
+      setUsername(user.username);
+      setEmail(user.email);
+    }
   };
 
   if (loading) {
     return (
-      <View className="flex-1 items-center justify-center bg-gray-100 dark:bg-gray-900">
-        <ActivityIndicator size="large" color="#3B82F6" />
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: t.bg }}>
+        <ActivityIndicator size="large" color={t.ink} />
       </View>
     );
   }
 
+  const card = {
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: t.glassBorder,
+    backgroundColor: t.glass,
+    overflow: "hidden" as const,
+  };
+  const inputStyle = {
+    fontFamily: FONT.bold,
+    fontSize: 16,
+    color: t.ink,
+    borderRadius: 16,
+    backgroundColor: t.dark ? "rgba(255,255,255,0.08)" : "rgba(23,23,26,0.05)",
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    marginBottom: 14,
+  };
+  const label = { fontFamily: FONT.extrabold, fontSize: 12, color: t.sub, marginBottom: 6, marginLeft: 4 };
+  const glassTint = t.dark ? "rgba(28,28,34,0.6)" : "rgba(255,255,255,0.5)";
+
   return (
-    <View className="flex-1 bg-gray-100 dark:bg-gray-900">
-      <Navbar scrollY={scrollY} />
-
-      <Animated.ScrollView
-        onScroll={onScroll}
-        scrollEventThrottle={16}
-        contentContainerStyle={{
-          padding: 24,
-          paddingTop: NAVBAR_BASE_HEIGHT + insets.top + 24,
-          paddingBottom: 120,
-        }}
+    <View style={{ flex: 1 }}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40, gap: 18 }}
       >
-        <View className="rounded-xl border border-gray-200/50 bg-white/70 p-6 dark:border-white/20 dark:bg-gray-800/70">
-          <Text className="mb-6 text-center text-2xl font-bold text-gray-900 dark:text-white">
-            Profilo
-          </Text>
+        <PaperBackdrop />
 
-          {/* Avatar */}
-          <View className="mb-4 items-center">
-            <Pressable
-              onPress={handlePickImage}
-              className="h-24 w-24 items-center justify-center overflow-hidden rounded-full border-2 border-gray-200 bg-white/50 dark:border-white/20 dark:bg-gray-700/50"
+        {/* Scheda del profilo: foto, nome, email, due azioni. */}
+        <View style={{ borderRadius: 30, overflow: "hidden", padding: 18, alignItems: "center", backgroundColor: glassTint }}>
+          <GlassSurface
+            style={StyleSheet.absoluteFill}
+            colorScheme={t.dark ? "dark" : "light"}
+            tint={t.dark ? "dark" : "light"}
+            intensity={90}
+          />
+          <Pressable onPress={handlePickImage} accessibilityLabel="Cambia foto profilo">
+            <Avatar picture={avatarUri} size={96} />
+            <View
+              style={{
+                position: "absolute",
+                right: -2,
+                bottom: -2,
+                width: 32,
+                height: 32,
+                borderRadius: 16,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: t.selBg,
+                borderWidth: 3,
+                borderColor: t.dark ? "#2A2A2F" : "#FFFFFF",
+              }}
             >
-              {avatarUri ? (
-                <Image
-                  source={{
-                    uri: avatarUri.startsWith("http") ? avatarUri : `${AVATAR_BASE_URL}${avatarUri}`,
-                  }}
-                  style={{ width: 96, height: 96 }}
-                />
-              ) : (
-                <Text className="text-3xl">👤</Text>
-              )}
-            </Pressable>
-          </View>
-
-          <View className="mb-6 flex-row items-center justify-between gap-4">
-            {avatarUri && (
-              <Pressable
-                onPress={handleRemoveImage}
-                className="flex-row items-center gap-2 rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2"
-              >
-                <X size={14} color="#DC2626" />
-                <Text className="text-xs text-red-600 dark:text-red-400">Rimuovi immagine</Text>
-              </Pressable>
-            )}
-            <Pressable
-              onPress={() => setEditMode((prev) => !prev)}
-              className="flex-row items-center gap-2 rounded-lg border border-blue-400/30 bg-blue-500/10 px-3 py-2"
-            >
-              <Pencil size={14} color="#2563EB" />
-              <Text className="text-xs text-blue-600 dark:text-blue-400">
-                {editMode ? "Annulla modifica" : "Modifica profilo"}
-              </Text>
-            </Pressable>
-          </View>
-
-          {/* Notifiche push */}
-          <View className="mb-6 rounded-lg border border-blue-200/50 bg-blue-50/30 p-4 dark:border-blue-500/30 dark:bg-blue-900/20">
-            <View className="flex-row items-center justify-between">
-              <View className="flex-1 flex-row items-center gap-3">
-                {pushEnabled ? (
-                  <Bell size={20} color="#2563EB" />
-                ) : (
-                  <BellOff size={20} color="#6B7280" />
-                )}
-                <View className="flex-1">
-                  <Text className="text-sm font-semibold text-gray-900 dark:text-white">
-                    Notifiche Push
-                  </Text>
-                  <Text className="text-xs text-gray-600 dark:text-gray-400">
-                    {pushEnabled ? "Ricevi notifiche sul dispositivo" : "Solo notifiche in-app"}
-                  </Text>
-                </View>
-              </View>
-              <Pressable
-                onPress={handleTogglePush}
-                disabled={togglingPush}
-                className={`h-6 w-11 rounded-full ${pushEnabled ? "bg-blue-600" : "bg-gray-300 dark:bg-gray-600"}`}
-                style={{ opacity: togglingPush ? 0.5 : 1 }}
-              >
-                <View
-                  className="h-4 w-4 rounded-full bg-white"
-                  style={{
-                    marginTop: 4,
-                    marginLeft: pushEnabled ? 24 : 4,
-                  }}
-                />
-              </Pressable>
+              <SymbolView name="camera.fill" size={14} tintColor={t.selInk} />
             </View>
-          </View>
-
-          {/* Username / Email */}
-          <Animated.View style={fieldStyle} className="mb-3">
-            <Text className="mb-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-              Username
-            </Text>
-            <TextInput
-              value={username}
-              onChangeText={setUsername}
-              editable={editMode}
-              className="rounded-lg border border-gray-200/50 bg-white px-4 py-3 text-gray-900 dark:border-white/20 dark:bg-gray-700 dark:text-white"
-            />
-          </Animated.View>
-
-          <Animated.View style={fieldStyle} className="mb-3">
-            <Text className="mb-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-              Email
-            </Text>
-            <TextInput
-              value={email}
-              onChangeText={setEmail}
-              editable={editMode}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              className="rounded-lg border border-gray-200/50 bg-white px-4 py-3 text-gray-900 dark:border-white/20 dark:bg-gray-700 dark:text-white"
-            />
-          </Animated.View>
-
-          <View className="mb-4">
-            <Text className="mb-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-              Password
-            </Text>
-            <TextInput
-              value="********"
-              editable={false}
-              secureTextEntry
-              className="rounded-lg border border-gray-200/50 bg-white/50 px-4 py-3 text-gray-900 opacity-60 dark:border-white/20 dark:bg-gray-700/50 dark:text-white"
-            />
+          </Pressable>
+          <Text style={{ fontFamily: FONT.black, fontSize: 24, letterSpacing: -0.4, color: t.ink, marginTop: 12 }} numberOfLines={1}>
+            {user?.username ?? username}
+          </Text>
+          <Text style={{ fontFamily: FONT.semibold, fontSize: 14, color: t.sub, marginTop: 2, marginBottom: 16 }} numberOfLines={1}>
+            {user?.email ?? email}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 10, width: "100%" }}>
+            <Pressable
+              onPress={() => setShowEdit(true)}
+              style={{ flex: 1, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: t.selBg }}
+            >
+              <Text style={{ fontFamily: FONT.black, fontSize: 15, color: t.selInk }}>Modifica</Text>
+            </Pressable>
             <Pressable
               onPress={() => setShowResetModal(true)}
-              className="mt-2 flex-row items-center gap-1 self-start"
+              style={{ flex: 1, height: 44, borderRadius: 22, overflow: "hidden", alignItems: "center", justifyContent: "center" }}
             >
-              <Key size={14} color="#2563EB" />
-              <Text className="text-xs text-blue-600 dark:text-blue-400">Cambia la password</Text>
+              <GlassSurface
+                style={StyleSheet.absoluteFill}
+                colorScheme={t.dark ? "dark" : "light"}
+                tint={t.dark ? "dark" : "light"}
+                intensity={80}
+                isInteractive
+              />
+              <Text style={{ fontFamily: FONT.black, fontSize: 15, color: t.ink }}>Password</Text>
             </Pressable>
           </View>
+        </View>
 
-          <Pressable
-            onPress={handleSave}
-            disabled={!editMode}
-            className="mb-4 items-center rounded-lg py-3"
-          >
-            <Animated.View style={[StyleSheet.absoluteFill, saveButtonStyle, { borderRadius: 8 }]} />
-            <Animated.Text style={[{ fontWeight: "500" }, saveTextStyle]}>
-              Salva modifiche
-            </Animated.Text>
-          </Pressable>
-
-          <Pressable
-            onPress={async () => {
-              await resetAllTours();
+        {/* Preferenze e aiuto */}
+        <View style={card}>
+          <Row
+            icon={isDark ? "moon.fill" : "sun.max.fill"}
+            color="#6A43D4"
+            text="Tema scuro"
+            trailing={<Switch value={isDark} onValueChange={(v) => setTheme(v ? "dark" : "light")} />}
+          />
+          <Sep />
+          <Row
+            icon={pushEnabled ? "bell.fill" : "bell.slash"}
+            color="#C93A4B"
+            text="Notifiche push"
+            trailing={<Switch value={pushEnabled} onValueChange={handleTogglePush} disabled={togglingPush} />}
+          />
+          <Sep />
+          <Row
+            icon="envelope.badge"
+            color={t.accent}
+            text="Invia di nuovo la verifica email"
+            onPress={handleResendVerification}
+            disabled={sendingVerification}
+            trailing={sendingVerification ? <ActivityIndicator size="small" color={t.sub} /> : undefined}
+            chevron={!sendingVerification}
+          />
+          <Sep />
+          <Row
+            icon="questionmark.circle"
+            color="#A86A00"
+            text="Azzera tutorial"
+            chevron
+            onPress={() => {
+              resetAllTours();
               showAlert("success", "Tutorial azzerato: riapparirà alla prossima interazione utile.");
             }}
-            className="mb-3 flex-row items-center justify-center gap-2 rounded-lg bg-blue-500/20 py-3 dark:bg-blue-600/20"
-          >
-            <HelpCircle size={18} color="#2563EB" />
-            <Text className="font-medium text-blue-600 dark:text-blue-400">Azzera tutorial</Text>
-          </Pressable>
-
-          <Pressable
-            onPress={handleLogout}
-            className="mb-3 flex-row items-center justify-center gap-2 rounded-lg bg-gray-500/20 py-3 dark:bg-gray-600/20"
-          >
-            <LogOut size={18} color="#374151" />
-            <Text className="font-medium text-gray-700 dark:text-gray-300">
-              Esci dall&apos;account
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setShowDeactivateModal(true)}
-            className="mb-4 items-center rounded-lg bg-red-500/20 py-3 dark:bg-red-600/20"
-          >
-            <Text className="font-medium text-red-600 dark:text-red-400">
-              Disattiva il mio account
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => Linking.openURL("https://todowebapp-websites.vercel.app/")}
-            className="flex-row items-center justify-center gap-2"
-          >
-            <Globe size={16} color="#6B7280" />
-            <Text className="text-sm text-gray-500 dark:text-gray-400">Visita il nostro sito web</Text>
-          </Pressable>
-        </View>
-      </Animated.ScrollView>
-
-      <BottomNav
-        showHome
-        showProfile
-        showEdit
-        editMode={editMode}
-        onToggleEdit={() => setEditMode((prev) => !prev)}
-        editTitle="Modifica Profilo"
-      />
-
-      {/* Modale reset password */}
-      <BubbleModal
-        visible={showResetModal}
-        onRequestClose={() => setShowResetModal(false)}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
           />
-          <View className="mb-4 items-center">
-            <View className="rounded-full bg-blue-100 p-3 dark:bg-blue-900">
-              <Key size={24} color="#2563EB" />
-            </View>
-          </View>
-          <Text className="mb-2 text-center text-lg font-semibold text-gray-900 dark:text-white">
-            Reset Password
-          </Text>
-          <Text className="mb-6 text-center text-sm text-gray-700 dark:text-gray-300">
-            Ti invieremo un&apos;email con un link per resettare la password.
-          </Text>
-          <View className="flex-row gap-3">
-            <Pressable
-              onPress={() => setShowResetModal(false)}
-              className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-            >
-              <Text className="text-center text-gray-800 dark:text-white">Annulla</Text>
-            </Pressable>
-            <Pressable
-              onPress={handleRequestPasswordReset}
-              className="flex-1 rounded-lg bg-blue-600 py-2.5"
-            >
-              <Text className="text-center text-white">Invia email</Text>
-            </Pressable>
-          </View>
         </View>
+
+        {/* Sito e account */}
+        <View style={card}>
+          <Row
+            icon="globe"
+            color={t.accent}
+            text="Visita il nostro sito web"
+            chevron
+            onPress={() => Linking.openURL("https://todowebapp-websites.vercel.app/").catch(() => {})}
+          />
+          <Sep />
+          <Row icon="rectangle.portrait.and.arrow.right" color={t.dark ? "#4A4A52" : "#17171A"} text="Esci dall'account" chevron onPress={handleLogout} />
+          <Sep />
+          <Row icon="person.crop.circle.badge.xmark" color={t.danger} text="Disattiva il mio account" danger onPress={handleDeactivate} />
+        </View>
+      </ScrollView>
+
+      {/* Modifica profilo */}
+      <BubbleModal visible={showEdit} variant="bottom" onRequestClose={cancelEdit} contentStyle={{ width: "100%" }}>
+        <SheetCard>
+          <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 16 }}>
+            <View style={{ flex: 1 }}>
+              <SheetTitle>Modifica profilo</SheetTitle>
+            </View>
+            <GlassCircle icon="xmark" label="Chiudi" onPress={cancelEdit} />
+          </View>
+          <Text style={label}>Username</Text>
+          <TextInput
+            value={username}
+            onChangeText={setUsername}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholderTextColor={t.sub}
+            style={inputStyle}
+          />
+          <Text style={label}>Email</Text>
+          <TextInput
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholderTextColor={t.sub}
+            style={inputStyle}
+          />
+          {avatarUri ? (
+            <Pressable onPress={handleRemoveImage} style={{ alignSelf: "flex-start", marginBottom: 14, marginLeft: 4 }}>
+              <Text style={{ fontFamily: FONT.extrabold, fontSize: 14, color: t.danger }}>Rimuovi la foto profilo</Text>
+            </Pressable>
+          ) : null}
+          <SheetButton label="Salva" onPress={handleSave} disabled={!username.trim() || !email.trim()} />
+        </SheetCard>
       </BubbleModal>
 
-      {/* Modale conferma disattivazione */}
-      <BubbleModal
-        visible={showDeactivateModal}
-        onRequestClose={() => setShowDeactivateModal(false)}
-        contentStyle={{ width: "100%", maxWidth: 320 }}
-      >
-        <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-          <Text className="mb-4 text-center text-lg font-semibold text-gray-900 dark:text-white">
-            Conferma disattivazione
-          </Text>
-          <Text className="mb-6 text-center text-sm text-gray-700 dark:text-gray-300">
-            Sei sicuro di voler disattivare il tuo account?
-          </Text>
-          <View className="flex-row gap-3">
-            <Pressable
-              onPress={() => setShowDeactivateModal(false)}
-              className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800"
-            >
-              <Text className="text-center text-gray-800 dark:text-white">Annulla</Text>
-            </Pressable>
-            <Pressable
-              onPress={handleDeactivate}
-              className="flex-1 rounded-lg bg-red-600 py-2.5"
-            >
-              <Text className="text-center text-white">Conferma</Text>
-            </Pressable>
+      {/* Cambio password: arriva per email. */}
+      <BubbleModal visible={showResetModal} variant="bottom" onRequestClose={() => setShowResetModal(false)} contentStyle={{ width: "100%" }}>
+        <SheetCard>
+          <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8 }}>
+            <View style={{ flex: 1 }}>
+              <SheetTitle>Cambia password</SheetTitle>
+              <SheetSub>Ti invieremo un'email con un link per scegliere una nuova password.</SheetSub>
+            </View>
+            <GlassCircle icon="xmark" label="Chiudi" onPress={() => setShowResetModal(false)} />
           </View>
-        </View>
+          <Text style={{ fontFamily: FONT.bold, fontSize: 15, color: t.ink, marginVertical: 14 }} numberOfLines={1}>
+            {user?.email ?? email}
+          </Text>
+          <SheetButton label="Invia email" onPress={handleRequestPasswordReset} />
+        </SheetCard>
       </BubbleModal>
     </View>
   );

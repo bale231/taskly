@@ -1,36 +1,37 @@
 /**
  * Definizione dei tour dell'app.
  *
- * "welcome": il vero tour di benvenuto, parte al primo login (o alla prima
- * apertura della Home dopo la registrazione) e guida l'utente attraverso le
- * funzionalità principali di più schermate in sequenza, navigando
- * automaticamente da una all'altra — come un vero tour guidato, non un
- * singolo suggerimento isolato. Il primo step è sempre uno schermo di
- * benvenuto puro (nessun target da evidenziare), con la scelta esplicita
- * "Inizia il tour" / "Salta il tutorial".
+ * "welcome": tour di benvenuto in 8 passi, parte al primo accesso alla Home.
+ * Primo e ultimo passo sono schermate intere (nessun bersaglio); i passi
+ * intermedi evidenziano un elemento della Home: pulsanti dell'intestazione
+ * nativa e scheda Amici (non misurabili: `fixedRect`, posizioni stimate in
+ * TourOverlay), chip delle categorie e prima card lista (misurate dai
+ * componenti con useTourTarget/TourTargetView).
  *
- * Gli altri tour (listCard, todoCreate, categories) restano contestuali:
- * partono al verificarsi di un evento specifico (prima lista creata, prima
- * apertura di una lista vuota, prima categoria creata) invece che in
- * sequenza fissa al login — utili anche se l'utente salta il welcome tour,
- * o li rivede singolarmente dopo un "Azzera tutorial".
+ * "todoCreate" e "categories" sono suggerimenti contestuali, una volta sola:
+ * alla prima lista aperta e dopo la prima categoria creata.
  */
-export type TourId = "welcome" | "listCard" | "todoCreate" | "categories";
+export type TourId = "welcome" | "todoCreate" | "categories";
 
 export type RouteName = "Home" | "ListDetail" | "Profile";
 
+/** Posizione stimata di un elemento nativo (intestazione/tab bar), calcolata
+ * in TourOverlay: `headerRight` = indice da destra tra i pulsanti
+ * dell'intestazione (0 "+", 1 "⋯", 2 campanella, 3 assistente); `tab` =
+ * indice della scheda su `of` schede. */
+export type FixedRect = { headerRight: number } | { tab: number; of: number };
+
 export interface TourStep {
-  /**
-   * Assente per lo step introduttivo "welcome" (schermata di benvenuto pura,
-   * nessun elemento da evidenziare). Deve combaciare con l'id passato a
-   * useTourTarget() nel componente target per tutti gli altri step.
-   */
+  /** Id passato a useTourTarget()/TourTargetView nel componente target. */
   targetId?: string;
+  /** Bersaglio nativo non misurabile con un ref (vedi FixedRect). */
+  fixedRect?: FixedRect;
+  /** Schermata intera senza bersaglio: benvenuto (con "Inizia il tour") o
+   * finale (con "Crea la prima lista"). */
+  screen?: "welcome" | "finish";
   title: string;
   description: string;
-  /** Se presente, il tour naviga verso questa schermata prima di mostrare
-   * lo step (con eventuali params, es. il listId della prima lista
-   * disponibile per aprire ListDetail). */
+  /** Se presente, il tour naviga verso questa schermata prima dello step. */
   navigateTo?: { screen: RouteName; params?: Record<string, unknown> };
 }
 
@@ -44,70 +45,44 @@ export const TOURS: Record<TourId, TourDefinition> = {
     id: "welcome",
     steps: [
       {
-        title: "Benvenuto su Taskly! 👋",
-        description:
-          "Ti va di fare un breve tour guidato per scoprire le funzionalità principali dell'app? Richiede solo un minuto.",
+        screen: "welcome",
+        title: "Benvenuto su Taskly",
+        description: "Un minuto per scoprire come organizzare le tue liste.",
       },
       {
-        targetId: "welcome-find-users",
-        title: "Trova utenti",
-        description: "Cerca altre persone per username e invia loro una richiesta di amicizia.",
+        fixedRect: { headerRight: 0 },
+        title: "Crea tutto da qui",
+        description: "Il pulsante + apre il menu: Nuova lista, Nuova categoria, Trova utenti.",
       },
       {
-        targetId: "welcome-friend-requests",
-        title: "Richieste di amicizia",
-        description: "Da qui gestisci le richieste di amicizia in arrivo: accetta o rifiuta.",
+        targetId: "category-picker-button",
+        title: "Categorie",
+        description: "Filtra le liste con le chip. Tieni premuta una chip per modificarla.",
       },
       {
-        targetId: "welcome-friends",
-        title: "I tuoi amici",
-        description: "L'elenco dei tuoi amici, con cui potrai condividere liste e categorie.",
+        targetId: "home-first-list",
+        title: "Le tue liste",
+        description: "Tocca una card per aprirla, tienila premuta per vedere le azioni.",
       },
       {
-        targetId: "welcome-new-category",
-        title: "Nuova categoria",
-        description: "Crea categorie (es. Casa, Lavoro, Spesa) per organizzare le tue liste.",
+        fixedRect: { headerRight: 1 },
+        title: "Altre azioni",
+        description: "Il menu ⋯: seleziona più liste, ordina, categorie A–Z, richieste di amicizia.",
       },
       {
-        targetId: "welcome-archive",
-        title: "Archivio",
-        description: "Le liste archiviate non vengono eliminate: le trovi sempre qui, pronte a essere ripristinate.",
+        fixedRect: { headerRight: 3 },
+        title: "Assistente",
+        description: "Chiedi all'IA di creare liste, aggiungere e completare ToDo.",
       },
       {
-        targetId: "welcome-search",
-        title: "Ricerca",
-        description: "Cerca liste e todo in tempo reale, mentre scrivi.",
+        fixedRect: { tab: 1, of: 4 },
+        title: "Amici",
+        description: "Nella scheda Amici trovi persone, richieste e chi ha accesso alle tue liste.",
       },
       {
-        targetId: "welcome-create-list",
-        title: "Crea una lista",
-        description: "Tocca qui per creare la tua prima lista: dalle un nome, un colore e opzionalmente una categoria.",
-      },
-      {
-        targetId: "welcome-edit-mode",
-        title: "Modalità modifica",
-        description: "Attiva la modalità modifica per modificare, archiviare, condividere ed eliminare le tue liste.",
-      },
-    ],
-  },
-  listCard: {
-    id: "listCard",
-    steps: [
-      {
-        targetId: "list-edit-mode-button",
-        title: "Modalità modifica",
-        description:
-          "Tocca qui per attivare la modalità modifica: potrai modificare, archiviare, condividere ed eliminare le tue liste.",
-      },
-      {
-        targetId: "list-share-button",
-        title: "Condividi",
-        description: "In modalità modifica, tocca questa icona per condividere la lista con i tuoi amici.",
-      },
-      {
-        targetId: "list-delete-button",
-        title: "Elimina",
-        description: "Tocca questa icona per eliminare la lista. Puoi anche archiviarla invece di eliminarla.",
+        screen: "finish",
+        title: "Sei pronto!",
+        description: "Crea la tua prima lista e inizia a organizzarti.",
       },
     ],
   },
@@ -117,12 +92,17 @@ export const TOURS: Record<TourId, TourDefinition> = {
       {
         targetId: "todo-input-field",
         title: "Aggiungi una ToDo",
-        description: "Scrivi qui il nome della tua prima attività da fare in questa lista.",
+        description: "Scrivi il nome e premi la freccia: quantità e descrizione sono facoltative.",
       },
       {
-        targetId: "todo-add-button",
-        title: "Conferma",
-        description: "Tocca questo pulsante per aggiungere la ToDo alla lista, con quantità e unità opzionali.",
+        targetId: "list-first-row",
+        title: "Scorri la riga",
+        description: "A destra completi, a sinistra modifichi, sposti o elimini (con Annulla).",
+      },
+      {
+        targetId: "list-first-handle",
+        title: "Riordina",
+        description: "Tieni premuta la maniglia a destra e trascina per cambiare l'ordine.",
       },
     ],
   },
@@ -131,8 +111,8 @@ export const TOURS: Record<TourId, TourDefinition> = {
     steps: [
       {
         targetId: "category-picker-button",
-        title: "Filtra per categoria",
-        description: "Tocca qui per filtrare le liste in base alla categoria appena creata.",
+        title: "Nuova categoria",
+        description: "Filtra le tue liste per categoria: tocca una chip.",
       },
     ],
   },

@@ -14,7 +14,7 @@ export function navigate<RouteName extends keyof RootStackParamList>(
     : [screen: RouteName, params: RootStackParamList[RouteName]]
 ) {
   if (navigationRef.isReady()) {
-    // @ts-expect-error — overload di navigate troppo rigido per un wrapper generico
-    navigationRef.navigate(...args);
+    // overload di navigate troppo rigido per un wrapper generico
+    (navigationRef.navigate as (...a: unknown[]) => void)(...args);
   }
 }

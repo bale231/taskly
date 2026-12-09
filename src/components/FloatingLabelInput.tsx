@@ -8,6 +8,8 @@ import {
   View,
   type TextInputProps,
 } from "react-native";
+import { useTheme } from "../context/ThemeContext";
+import { DARK, FONT, LIGHT } from "../design/tokens";
 
 interface Props extends Omit<TextInputProps, "placeholder"> {
   label: string;
@@ -51,6 +53,9 @@ export default function FloatingLabelInput({
   forceDark = false,
   ...rest
 }: Props) {
+  const { tokens } = useTheme();
+  // Login/Register hanno un tema fisso: i campi non seguono il tema dell'app.
+  const T = forceLight ? LIGHT : forceDark ? DARK : tokens;
   const [focused, setFocused] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const eyeScale = useRef(new Animated.Value(1)).current;
@@ -92,25 +97,21 @@ export default function FloatingLabelInput({
     }).start();
   }, [opacityAnim, hasValue]);
 
-  const borderColor = error
-    ? "#EF4444"
-    : focused
-      ? "#3B82F6"
-      : "#D1D5DB";
+  const borderColor = error ? T.danger : focused ? T.accent : T.line;
+  const accentColor = error ? T.danger : focused ? T.accent : T.sub;
 
   return (
-    <View className="mb-4 w-full">
+    <View style={{ marginBottom: 10, width: "100%" }}>
       <View
-        className={
-          forceLight || forceDark
-            ? "relative w-full justify-center rounded"
-            : "relative w-full justify-center rounded bg-white dark:bg-gray-700"
-        }
         style={{
-          borderWidth: 1,
+          position: "relative",
+          width: "100%",
+          justifyContent: "center",
+          borderRadius: 18,
+          borderWidth: focused || error ? 2 : 1,
           borderColor,
           height: 60,
-          backgroundColor: forceLight ? "#FFFFFF" : forceDark ? "#374151" : undefined,
+          backgroundColor: T.dark ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.7)",
         }}
       >
         <Animated.Text
@@ -121,8 +122,11 @@ export default function FloatingLabelInput({
             left: 16,
             top: 21,
             fontSize: 16,
-            color: error ? "#EF4444" : focused ? "#3B82F6" : "#9CA3AF",
+            fontFamily: FONT.bold,
+            color: accentColor,
             opacity: opacityAnim,
+            // L'etichetta rimpicciolisce restando ancorata a sinistra (allineata al testo).
+            transformOrigin: "left center",
             // Il rimpicciolimento/spostamento è transform (translateY + scale)
             // invece di top/fontSize animati: quelli non sono supportati dal
             // native animated module, e mischiare driver JS e nativo sullo
@@ -157,16 +161,14 @@ export default function FloatingLabelInput({
           <TextInput
             value={value}
             secureTextEntry={isPassword && !revealed}
-            className={
-              forceLight || forceDark
-                ? "px-4"
-                : "px-4 text-gray-900 dark:text-white"
-            }
+            selectionColor={T.accent}
             style={{
-              fontSize: 16,
+              fontSize: 17,
+              fontFamily: FONT.bold,
               height: 22,
               paddingVertical: 0,
-              color: forceLight ? "#111827" : forceDark ? "#FFFFFF" : undefined,
+              paddingHorizontal: 16,
+              color: T.ink,
             }}
             onFocus={(e) => {
               setFocused(true);
@@ -184,14 +186,13 @@ export default function FloatingLabelInput({
           <Pressable
             onPress={toggleRevealed}
             hitSlop={8}
-            className="absolute right-3"
-            style={{ top: 20 }}
+            style={{ position: "absolute", right: 14, top: 18 }}
           >
             <Animated.View style={{ transform: [{ scale: eyeScale }] }}>
               {revealed ? (
-                <EyeOff size={18} color="#6B7280" />
+                <EyeOff size={20} color={T.sub} />
               ) : (
-                <Eye size={18} color="#6B7280" />
+                <Eye size={20} color={T.sub} />
               )}
             </Animated.View>
           </Pressable>
@@ -199,7 +200,9 @@ export default function FloatingLabelInput({
       </View>
 
       {/* Riga di errore, come i <p className="text-red-500"> della webapp */}
-      {error ? <Text className="mt-1 text-sm text-red-500">{error}</Text> : null}
+      {error ? (
+        <Text style={{ marginTop: 4, marginLeft: 4, fontFamily: FONT.bold, fontSize: 13, color: T.danger }}>{error}</Text>
+      ) : null}
     </View>
   );
 }

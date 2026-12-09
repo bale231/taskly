@@ -1,9 +1,9 @@
-import { ArrowRight, X } from "lucide-react-native";
-import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { SymbolView } from "expo-symbols";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import BubbleModal from "./BubbleModal";
-import GlassSurface from "./GlassSurface";
+import { GlassCircle, SheetCard, SheetSub, SheetTitle } from "./Sheet";
 import { useTheme } from "../context/ThemeContext";
+import { FONT, listPalette } from "../design/tokens";
 
 interface MoveTodoModalProps {
   isOpen: boolean;
@@ -15,15 +15,8 @@ interface MoveTodoModalProps {
   onMove: (newListId: number) => void;
 }
 
-const COLOR_BORDER: Record<string, string> = {
-  blue: "border-l-blue-500 bg-blue-500/10",
-  green: "border-l-green-500 bg-green-500/10",
-  yellow: "border-l-yellow-500 bg-yellow-500/10",
-  red: "border-l-red-500 bg-red-500/10",
-  purple: "border-l-purple-500 bg-purple-500/10",
-};
-
-/** Port di src/components/MoveTodoModal.tsx della webapp. */
+/** Sposta ToDo: sheet di vetro a tessere colorate, un tap sulla lista di
+ * destinazione sposta subito (niente conferma separata). */
 export default function MoveTodoModal({
   isOpen,
   onClose,
@@ -33,102 +26,92 @@ export default function MoveTodoModal({
   allLists,
   onMove,
 }: MoveTodoModalProps) {
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
-  const [selectedListId, setSelectedListId] = useState<number | null>(null);
+  const { tokens: t } = useTheme();
   const availableLists = allLists.filter((list) => list.id !== currentListId);
+  const currentColor = allLists.find((l) => l.id === currentListId)?.color;
 
-  const handleMove = () => {
-    if (selectedListId) {
-      onMove(selectedListId);
-      onClose();
-    }
+  const move = (listId: number) => {
+    onMove(listId);
+    onClose();
   };
 
   return (
-    <BubbleModal
-      visible={isOpen}
-      onRequestClose={onClose}
-      contentStyle={{ width: "100%", maxWidth: 384 }}
-    >
-      <View className="w-full overflow-hidden rounded-3xl android:rounded-xl border border-gray-200/50 p-6 dark:border-white/20">
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={isDark ? "dark" : "light"}
-            tint={isDark ? "dark" : "light"}
-            intensity={90}
-          />
-
-          <View className="mb-4 flex-row items-center justify-between">
-            <Text className="text-xl font-semibold text-gray-900 dark:text-white">
-              Sposta Todo
-            </Text>
-            <Pressable onPress={onClose} className="rounded-lg p-2">
-              <X size={20} color="#6B7280" />
-            </Pressable>
+    <BubbleModal visible={isOpen} onRequestClose={onClose} variant="bottom" contentStyle={{ width: "100%" }}>
+      <SheetCard maxHeight={620}>
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <SheetTitle size={26}>{`Sposta «${todoTitle}»`}</SheetTitle>
+            <SheetSub>Tocca una lista per spostarla subito</SheetSub>
           </View>
+          <GlassCircle icon="xmark" onPress={onClose} label="Chiudi" />
+        </View>
 
-          <View className="mb-4 rounded-lg bg-gray-100 p-3 dark:bg-gray-800">
-            <Text className="mb-1 text-sm text-gray-600 dark:text-gray-400">
-              Stai spostando:
-            </Text>
-            <Text className="font-semibold text-gray-900 dark:text-white">{todoTitle}</Text>
-            <Text className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              Da: <Text className="font-medium">{currentListName}</Text>
-            </Text>
-          </View>
-
-          <Text className="mb-2 text-sm text-gray-600 dark:text-gray-400">
-            Seleziona lista di destinazione:
-          </Text>
-
-          <ScrollView className="mb-4" style={{ maxHeight: 240 }}>
+        <ScrollView style={{ marginTop: 16 }} showsVerticalScrollIndicator={false}>
+          <View style={{ gap: 10 }}>
+            {/* Lista attuale: attenuata, non toccabile */}
+            <MoveTile name={currentListName} color={currentColor} meta="Lista attuale" current />
             {availableLists.length === 0 ? (
-              <Text className="py-4 text-center text-gray-500">
+              <Text style={{ fontFamily: FONT.bold, fontSize: 15, color: t.sub, textAlign: "center", paddingVertical: 16 }}>
                 Nessun&apos;altra lista disponibile
               </Text>
             ) : (
-              availableLists.map((list) => {
-                const selected = selectedListId === list.id;
-                return (
-                  <Pressable
-                    key={list.id}
-                    onPress={() => setSelectedListId(list.id)}
-                    className={`mb-2 flex-row items-center justify-between rounded-lg border-l-4 p-3 ${
-                      COLOR_BORDER[list.color] ?? COLOR_BORDER.blue
-                    } ${selected ? "ring-2 ring-blue-500" : ""}`}
-                  >
-                    <Text className="font-medium text-gray-900 dark:text-white">
-                      {list.name}
-                    </Text>
-                    {selected && <ArrowRight size={18} color="#3B82F6" />}
-                  </Pressable>
-                );
-              })
+              availableLists.map((list) => (
+                <MoveTile key={list.id} name={list.name} color={list.color} onPress={() => move(list.id)} />
+              ))
             )}
-          </ScrollView>
-
-          <View className="flex-row gap-3">
-            <Pressable onPress={onClose} className="flex-1 rounded-lg bg-gray-100 py-2.5 dark:bg-gray-800">
-              <Text className="text-center text-gray-700 dark:text-gray-300">Annulla</Text>
-            </Pressable>
-            <Pressable
-              onPress={handleMove}
-              disabled={!selectedListId}
-              className={`flex-1 rounded-lg py-2.5 ${
-                selectedListId ? "bg-blue-600" : "bg-gray-300 dark:bg-gray-700"
-              }`}
-            >
-              <Text
-                className={`text-center font-medium ${
-                  selectedListId ? "text-white" : "text-gray-500"
-                }`}
-              >
-                Sposta
-              </Text>
-            </Pressable>
           </View>
-      </View>
+        </ScrollView>
+      </SheetCard>
     </BubbleModal>
+  );
+}
+
+function MoveTile({
+  name,
+  color,
+  meta,
+  current,
+  onPress,
+}: {
+  name: string;
+  color?: string;
+  meta?: string;
+  current?: boolean;
+  onPress?: () => void;
+}) {
+  const { tokens: t } = useTheme();
+  const pal = listPalette(t, color);
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={current}
+      style={{
+        minHeight: 60,
+        borderRadius: 22,
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        backgroundColor: pal.tile,
+        opacity: current ? 0.5 : 1,
+      }}
+    >
+      <View style={{ flex: 1 }}>
+        <Text numberOfLines={1} style={{ fontFamily: FONT.black, fontSize: 17, color: t.ink }}>
+          {name}
+        </Text>
+        {meta ? (
+          <Text style={{ fontFamily: FONT.bold, fontSize: 12, color: t.tileSub }}>{meta}</Text>
+        ) : null}
+      </View>
+      {current ? null : (
+        <View
+          style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: pal.dot }}
+        >
+          <SymbolView name="arrow.left.arrow.right" size={14} weight="bold" tintColor={t.dotInk} />
+        </View>
+      )}
+    </Pressable>
   );
 }

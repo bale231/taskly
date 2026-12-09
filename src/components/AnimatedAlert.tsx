@@ -1,9 +1,10 @@
-import { AlertCircle, CheckCircle, X, XCircle } from "lucide-react-native";
+import { SymbolView, type SFSymbol } from "expo-symbols";
 import { useEffect, useRef, useState } from "react";
 import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import GlassSurface from "./GlassSurface";
 import { useTheme } from "../context/ThemeContext";
+import { FONT } from "../design/tokens";
 
 type Alert = { type: "success" | "error" | "warning"; message: string };
 
@@ -12,11 +13,11 @@ interface AnimatedAlertProps {
   onClose: () => void;
 }
 
-const CONFIG = {
-  success: { Icon: CheckCircle, color: "#22C55E" },
-  error: { Icon: XCircle, color: "#EF4444" },
-  warning: { Icon: AlertCircle, color: "#F59E0B" },
-} as const;
+const SYMBOL: Record<Alert["type"], SFSymbol> = {
+  success: "checkmark",
+  error: "xmark",
+  warning: "exclamationmark",
+};
 
 /**
  * Toast in alto, stile banner di notifica iOS: sfondo in blur, icona
@@ -28,8 +29,7 @@ const CONFIG = {
  */
 export default function AnimatedAlert({ alert, onClose }: AnimatedAlertProps) {
   const insets = useSafeAreaInsets();
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
+  const { tokens: t } = useTheme();
   const translateY = useRef(new Animated.Value(-200)).current;
   const opacity = useRef(new Animated.Value(0)).current;
   const [displayed, setDisplayed] = useState<Alert | null>(alert);
@@ -95,50 +95,49 @@ export default function AnimatedAlert({ alert, onClose }: AnimatedAlertProps) {
 
   if (!displayed) return null;
 
-  const { Icon, color } = CONFIG[displayed.type];
+  const color = displayed.type === "success" ? t.success : displayed.type === "error" ? t.danger : t.warning;
 
   return (
     <View
-      className="absolute left-0 right-0 z-50 items-center"
-      style={{ top: insets.top + 8 }}
+      style={{ position: "absolute", left: 0, right: 0, top: insets.top + 8, zIndex: 50, alignItems: "center", paddingHorizontal: 12 }}
       pointerEvents="box-none"
     >
-      {/* Niente `opacity` qui (solo `transform`): questa View è antenata del
-          GlassSurface, e animarne l'opacità disabilita il Liquid Glass in
-          modo permanente invece di renderlo solo invisibile (stesso limite
-          già visto su navbar/modali). Il "fade" resta comunque visibile
-          perché lo applichiamo alla tinta colorata e al contenuto sotto,
-          mentre il vetro resta sempre attivo. */}
+      {/* Niente `opacity` su questo antenato del GlassSurface (solo
+          `transform`): animarla disabiliterebbe il Liquid Glass in modo
+          permanente. Il fade vero sta sul contenuto, che è un fratello. */}
       <Animated.View
-        style={{ transform: [{ translateY }], maxWidth: "88%" }}
-        className="overflow-hidden rounded-2xl android:rounded-xl border border-white/20 shadow-2xl"
+        style={{
+          transform: [{ translateY }],
+          width: "100%",
+          maxWidth: 420,
+          overflow: "hidden",
+          borderRadius: 24,
+          backgroundColor: t.dark ? "rgba(28,28,34,0.7)" : "rgba(255,255,255,0.62)",
+          shadowColor: "#000",
+          shadowOffset: { width: 0, height: 10 },
+          shadowOpacity: 0.18,
+          shadowRadius: 18,
+        }}
       >
-        {/* Niente `tintColor` qui: sul vero Liquid Glass lo rende quasi
-            opaco, coprendo il blur invece di limitarsi a colorarlo. La
-            tinta arriva dalla View colorata sotto, il vetro resta puro. */}
         <GlassSurface
           style={StyleSheet.absoluteFill}
           visible={glassVisible}
-          colorScheme={isDark ? "dark" : "light"}
-          tint={isDark ? "dark" : "light"}
-          intensity={80}
+          colorScheme={t.dark ? "dark" : "light"}
+          tint={t.dark ? "dark" : "light"}
+          intensity={90}
         />
-        {/* Tinta colorata sopra al blur/vetro: garantisce un colore pieno e
-            leggibile (come nella versione originale) invece di affidarsi
-            solo alla sottigliezza del tint nativo del glass. */}
-        <Animated.View
-          style={[StyleSheet.absoluteFill, { backgroundColor: color, opacity: Animated.multiply(opacity, 0.55) }]}
-          pointerEvents="none"
-        />
-        <Animated.View style={{ opacity }} className="flex-row items-center gap-3 px-6 py-4">
-          <Icon size={24} color="#FFFFFF" />
-          <Text className="flex-shrink text-base font-medium text-white" numberOfLines={2}>
-            {displayed.message}
-          </Text>
-          <Pressable onPress={onClose} hitSlop={8} className="rounded-full p-1">
-            <X size={20} color="#FFFFFF" />
-          </Pressable>
-        </Animated.View>
+        <Pressable onPress={onClose}>
+          <Animated.View style={{ opacity, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
+            <View
+              style={{ width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: color + "26" }}
+            >
+              <SymbolView name={SYMBOL[displayed.type]} size={15} weight="heavy" tintColor={color} />
+            </View>
+            <Text style={{ flex: 1, fontFamily: FONT.extrabold, fontSize: 15, lineHeight: 20, color: t.ink }} numberOfLines={2}>
+              {displayed.message}
+            </Text>
+          </Animated.View>
+        </Pressable>
       </Animated.View>
     </View>
   );
