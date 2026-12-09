@@ -99,17 +99,101 @@ function followUpsFor(messages: ChatMessage[]): string[] {
   return pool.filter((q) => !asked.has(q.toLowerCase())).slice(0, 2);
 }
 
-/** Sfera dell'assistente: gradiente viola-blu con le scintille. */
-function Orb({ size = 38, symbol = "sparkles" }: { size?: number; symbol?: SFSymbol }) {
+/** Anello che si espande e svanisce in loop: fa "pulsare" un pallino. */
+function PulseRing({ size, color, delay = 0 }: { size: number; color: string; delay?: number }) {
+  const p = useSharedValue(0);
+  useEffect(() => {
+    p.value = withDelay(delay, withRepeat(withTiming(1, { duration: 1700, easing: Easing.out(Easing.quad) }), -1, false));
+  }, [p, delay]);
+  const style = useAnimatedStyle(() => ({
+    opacity: 0.55 * (1 - p.value),
+    transform: [{ scale: 1 + 1.3 * p.value }],
+  }));
   return (
-    <LinearGradient
-      colors={["#9C7BFF", "#6A43D4", "#2F5FE3"]}
-      start={{ x: 0.2, y: 0 }}
-      end={{ x: 0.9, y: 1 }}
-      style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }}
-    >
-      <SymbolView name={symbol} size={size * 0.5} weight="semibold" tintColor="#FFFFFF" />
-    </LinearGradient>
+    <Animated.View
+      pointerEvents="none"
+      style={[{ position: "absolute", width: size, height: size, borderRadius: size / 2, backgroundColor: color }, style]}
+    />
+  );
+}
+
+/** Pallino "online": verde, con l'anello che pulsa. */
+function OnlineDot({ color, active }: { color: string; active: boolean }) {
+  return (
+    <View style={{ width: 7, height: 7, alignItems: "center", justifyContent: "center" }}>
+      {active ? <PulseRing size={7} color={color} /> : null}
+      <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: color }} />
+    </View>
+  );
+}
+
+/**
+ * Sfera dell'assistente: gradiente viola-blu con le scintille.
+ * - `pulse`: respira e mette un alone che pulsa (schermata d'apertura).
+ * - `stars`: le tre stelle si animano, una alla volta — "once" per qualche
+ *   secondo (quando arriva una risposta), "loop" finché serve (sta scrivendo).
+ */
+function Orb({
+  size = 38,
+  symbol = "sparkles",
+  pulse = false,
+  stars = "off",
+}: {
+  size?: number;
+  symbol?: SFSymbol;
+  pulse?: boolean;
+  stars?: "off" | "once" | "loop";
+}) {
+  const [starsOn, setStarsOn] = useState(stars !== "off");
+  useEffect(() => {
+    setStarsOn(stars !== "off");
+    if (stars !== "once") return;
+    const id = setTimeout(() => setStarsOn(false), 2400);
+    return () => clearTimeout(id);
+  }, [stars]);
+
+  const breathe = useSharedValue(1);
+  useEffect(() => {
+    if (!pulse) return;
+    breathe.value = withRepeat(withSequence(withTiming(1.07, { duration: 900 }), withTiming(1, { duration: 900 })), -1, false);
+  }, [pulse, breathe]);
+  const breatheStyle = useAnimatedStyle(() => ({ transform: [{ scale: breathe.value }] }));
+
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      {pulse ? (
+        <>
+          <PulseRing size={size} color="#8B6BEA" />
+          <PulseRing size={size} color="#8B6BEA" delay={850} />
+        </>
+      ) : null}
+      <Animated.View style={pulse ? breatheStyle : undefined}>
+        <LinearGradient
+          colors={["#9C7BFF", "#6A43D4", "#2F5FE3"]}
+          start={{ x: 0.2, y: 0 }}
+          end={{ x: 0.9, y: 1 }}
+          style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }}
+        >
+          <SymbolView
+            name={symbol}
+            size={size * 0.5}
+            weight="semibold"
+            tintColor="#FFFFFF"
+            animationSpec={
+              starsOn
+                ? {
+                    effect: { type: "bounce" },
+                    variableAnimationSpec: { iterative: true, reversing: true },
+                    repeating: stars === "loop" || stars === "once",
+                    repeatCount: stars === "once" ? 3 : undefined,
+                    speed: 1,
+                  }
+                : undefined
+            }
+          />
+        </LinearGradient>
+      </Animated.View>
+    </View>
   );
 }
 
@@ -399,14 +483,7 @@ export default function SupportWidget() {
                 </Text>
                 {activeTab === "ai" ? (
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                    <View
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: 3.5,
-                        backgroundColor: isOnline ? (t.dark ? "#4ADE80" : "#1E8449") : t.sub,
-                      }}
-                    />
+                    <OnlineDot color={isOnline ? (t.dark ? "#4ADE80" : "#1E8449") : t.sub} active={isOnline} />
                     <Text
                       style={{
                         fontFamily: FONT.bold,
@@ -785,7 +862,7 @@ function ChatTab({
       >
         {isEmpty ? (
           <Animated.View entering={FadeIn.duration(220)} style={{ alignItems: "center", paddingTop: 8 }}>
-            <Orb size={72} />
+            <Orb size={72} pulse />
             <Text
               style={{
                 fontFamily: FONT.black,
@@ -845,7 +922,7 @@ function ChatTab({
                     gap: 8,
                   }}
                 >
-                  {mine ? null : <Orb size={26} />}
+                  {mine ? null : <Orb size={26} stars={msg.time ? "once" : "off"} />}
                   <View style={{ flexShrink: 1 }}>
                     {mine ? (
                       <LinearGradient
@@ -899,7 +976,7 @@ function ChatTab({
                 exiting={FadeOut.duration(150)}
                 style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, alignSelf: "flex-start" }}
               >
-                <Orb size={26} />
+                <Orb size={26} stars="loop" />
                 <View
                   style={{
                     borderRadius: 20,
