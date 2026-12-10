@@ -1,6 +1,6 @@
 import { SymbolView, type SFSymbol } from "expo-symbols";
 import { useEffect, useRef, useState } from "react";
-import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import GlassSurface from "./GlassSurface";
 import { useTheme } from "../context/ThemeContext";
@@ -40,6 +40,28 @@ export default function AnimatedAlert({ alert, onClose }: AnimatedAlertProps) {
   // dynamic island per la durata dell'animazione (e -100px non è comunque
   // sufficiente a portarlo del tutto fuori schermo su tutti i device).
   const [glassVisible, setGlassVisible] = useState(false);
+
+  // Si chiude trascinandolo verso l'alto, come una notifica di iOS.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const pan = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) => g.dy < -6 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderMove: (_, g) => {
+        translateY.setValue(g.dy < 0 ? g.dy : g.dy * 0.12);
+      },
+      onPanResponderRelease: (_, g) => {
+        if (g.dy < -24 || g.vy < -0.6) {
+          onCloseRef.current();
+        } else {
+          Animated.spring(translateY, { toValue: 0, friction: 8, tension: 90, useNativeDriver: true }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(translateY, { toValue: 0, friction: 8, tension: 90, useNativeDriver: true }).start();
+      },
+    })
+  ).current;
 
   const animateOut = (onDone?: () => void) => {
     setGlassVisible(false);
@@ -106,6 +128,7 @@ export default function AnimatedAlert({ alert, onClose }: AnimatedAlertProps) {
           `transform`): animarla disabiliterebbe il Liquid Glass in modo
           permanente. Il fade vero sta sul contenuto, che è un fratello. */}
       <Animated.View
+        {...pan.panHandlers}
         style={{
           transform: [{ translateY }],
           width: "100%",

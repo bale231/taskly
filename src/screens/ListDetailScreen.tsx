@@ -7,6 +7,7 @@ import {
   Dimensions,
   Keyboard,
   KeyboardAvoidingView,
+  ActivityIndicator,
   Platform,
   Pressable,
   StyleSheet,
@@ -19,10 +20,12 @@ import {
 import DraggableFlatList from "react-native-draggable-flatlist";
 import type { FlatList as GHFlatList } from "react-native-gesture-handler";
 import Animated, {
+  Easing,
   FadeIn,
   FadeInDown,
-  SlideInDown,
-  SlideOutDown,
+  FadeInUp,
+  FadeOut,
+  FadeOutDown,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
@@ -35,6 +38,7 @@ import {
   fetchListDetails,
   moveTodo,
   reorderTodos,
+  setTodoImportant,
   updateSortOrder,
   type ListDetailsResponse,
 } from "../api/todos";
@@ -45,6 +49,12 @@ import { DialogButtons, DialogCard, DialogInput, DialogTitle } from "../componen
 import { confirmDestructive } from "../services/confirm";
 import DraggableTodoRow from "../components/DraggableTodoRow";
 import GlassSurface from "../components/GlassSurface";
+import { applyTodoImportant, noteTodoImportant } from "../services/importantOverrides";
+import { useHeaderHeight } from "@react-navigation/elements";
+import BottomFade from "../components/BottomFade";
+import WavingFlag from "../components/WavingFlag";
+import SwipeDismiss from "../components/SwipeDismiss";
+import ImportantBorder, { IMPORTANT_COLOR } from "../components/ImportantBorder";
 import MarqueeText from "../components/MarqueeText";
 import MoveTodoModal from "../components/MoveTodoModal";
 import PaperBackdrop from "../components/PaperBackdrop";
@@ -128,6 +138,8 @@ const UNDO_MS = 5000;
  * a metà soglia (isteresi), per non lampeggiare oscillando attorno al
  * valore esatto. */
 const SCROLL_TOP_THRESHOLD = 600;
+/** ToDo montate per volta nelle liste lunghe (paginazione con spinner). */
+const PAGE_SIZE = 30;
 
 /** Altezza dei bottoni tondi della barra flottante (icona 22 + padding 16
  * sopra e sotto): serve a posizionare la freccia "torna in cima" esattamente
@@ -242,6 +254,21 @@ function ListHero({
   );
 }
 
+/** Barretta che si consuma in UNDO_MS in fondo al popup «Annulla». */
+function UndoCountdown({ color }: { color: string }) {
+  const p = useSharedValue(1);
+  useEffect(() => {
+    p.value = withTiming(0, { duration: UNDO_MS, easing: Easing.linear });
+  }, [p]);
+  const style = useAnimatedStyle(() => ({ transform: [{ scaleX: p.value }] }));
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[{ position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: color, transformOrigin: "left center" }, style]}
+    />
+  );
+}
+
 interface TodoRowProps {
   todo: Todo;
   editMode: boolean;
@@ -265,6 +292,7 @@ interface TodoRowProps {
   onDuplicate: (todo: Todo) => void;
   onMoveTop: (todo: Todo) => void;
   onCopy: (todo: Todo) => void;
+  onImportant: (todo: Todo) => void;
 }
 
 /**
@@ -291,6 +319,7 @@ const TodoRow = memo(function TodoRow({
   onDuplicate,
   onMoveTop,
   onCopy,
+  onImportant,
 }: TodoRowProps) {
   const { tokens: t } = useTheme();
   const rowRef = useRef<View>(null);
@@ -322,6 +351,13 @@ const TodoRow = memo(function TodoRow({
             label: todo.completed ? "Riapri" : "Completa",
             onTrigger: (event) => onToggle(todo.id, event),
           },
+          {
+            key: "important",
+            symbol: todo.is_important ? "flag.slash" : "flag.fill",
+            tint: IMPORTANT_COLOR,
+            label: todo.is_important ? "Normale" : "Importante",
+            onTrigger: () => onImportant(todo),
+          },
         ]}
         rightActions={[
           { key: "edit", symbol: "pencil", tint: t.warning, label: "Modifica", onTrigger: () => onEdit(todo) },
@@ -340,6 +376,11 @@ const TodoRow = memo(function TodoRow({
                 label={todo.completed ? "Riapri" : "Segna completata"}
                 systemImage={todo.completed ? "arrow.uturn.backward" : "checkmark.circle"}
                 onPress={toggleFromMenu}
+              />
+              <NativeButton
+                label={todo.is_important ? "Togli importante" : "Segna importante"}
+                systemImage={todo.is_important ? "flag.slash" : "flag.fill"}
+                onPress={() => onImportant(todo)}
               />
               <NativeButton label="Modifica" systemImage="pencil" onPress={later(() => onEdit(todo))} />
               <NativeButton label="Sposta in…" systemImage="arrow.left.arrow.right" onPress={later(() => onMove(todo))} />
@@ -373,6 +414,7 @@ const TodoRow = memo(function TodoRow({
               intensity={70}
             />
           )}
+          <ImportantBorder dark={t.dark} active={!!todo.is_important} />
           <View style={{ flexDirection: "row", alignItems: "center", minHeight: 60, paddingHorizontal: 16, paddingVertical: 10 }}>
           <View style={{ marginRight: 14 }}>
             <AnimatedCheckbox
@@ -434,6 +476,16 @@ const TodoRow = memo(function TodoRow({
             </View>
           ) : null}
 
+          {todo.is_important ? (
+            <Animated.View
+              entering={FadeIn.duration(450)}
+              exiting={FadeOut.duration(300)}
+              style={{ marginLeft: 8 }}
+            >
+              <WavingFlag size={20} />
+            </Animated.View>
+          ) : null}
+
           {canDrag && !editMode ? (
             <TourTargetView targetId="list-first-handle" enabled={index === 0}>
               <Pressable onLongPress={onDrag} disabled={isActive} style={{ marginLeft: 6, padding: 6 }}>
@@ -487,6 +539,7 @@ function areRowPropsEqual(prev: TodoRowProps, next: TodoRowProps): boolean {
     prev.todo.id === next.todo.id &&
     prev.todo.title === next.todo.title &&
     prev.todo.completed === next.todo.completed &&
+    prev.todo.is_important === next.todo.is_important &&
     prev.todo.description === next.todo.description &&
     prev.todo.quantity === next.todo.quantity &&
     prev.todo.unit === next.todo.unit &&
@@ -507,7 +560,8 @@ function areRowPropsEqual(prev: TodoRowProps, next: TodoRowProps): boolean {
     prev.onMove === next.onMove &&
     prev.onDuplicate === next.onDuplicate &&
     prev.onMoveTop === next.onMoveTop &&
-    prev.onCopy === next.onCopy
+    prev.onCopy === next.onCopy &&
+    prev.onImportant === next.onImportant
   );
 }
 
@@ -522,6 +576,7 @@ function sameTodos(a: Todo[], b: Todo[]): boolean {
       x.id !== y.id ||
       x.title !== y.title ||
       x.completed !== y.completed ||
+      x.is_important !== y.is_important ||
       x.description !== y.description ||
       x.quantity !== y.quantity ||
       x.unit !== y.unit
@@ -547,7 +602,14 @@ function sortTodos(todos: Todo[], sortBy: TodoSortOption): Todo[] {
     default:
       sorted.sort((a, b) => (a._originalIndex ?? 0) - (b._originalIndex ?? 0));
   }
-  return sorted;
+  return importantFirst(sorted);
+}
+
+/** Le ToDo importanti restano sempre in cima, senza alterare l'ordine
+ * relativo (stabile) né dentro il gruppo delle importanti né fuori. */
+function importantFirst(todos: Todo[]): Todo[] {
+  if (!todos.some((x) => x.is_important)) return todos;
+  return [...todos.filter((x) => x.is_important), ...todos.filter((x) => !x.is_important)];
 }
 
 export default function ListDetailScreen({ route, navigation }: Props) {
@@ -558,9 +620,13 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   // 0 come falsy e mostrerebbe 5 skeleton finti per una lista vuota.
   const skeletonCount = todosCount ?? 5;
   const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
+  // iPhone: la barra "Aggiungi" sta quasi sul bordo (la barra dei gesti non
+  // serve spazio). Android: tiene conto dei gesti/pulsanti solo se presenti.
+  const barBottom = Platform.OS === "ios" ? 12 : insets.bottom + 12;
   const { tokens: t } = useTheme();
   const { showAlert } = useAlert();
-  const { startTour } = useTour();
+  const { startTour, restartTour, resetAllTours } = useTour();
   const todoInputTarget = useTourTarget("todo-input-field");
   const todoAddTarget = useTourTarget("todo-add-button");
 
@@ -619,6 +685,9 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   const [pendingDelete, setPendingDelete] = useState<{ todo: Todo; index: number } | null>(null);
   const pendingDeleteRef = useRef<{ todo: Todo; index: number } | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // «Annulla» dopo aver segnato una ToDo come completata (stesso popup dell'elimina).
+  const [pendingComplete, setPendingComplete] = useState<{ id: number; title: string } | null>(null);
+  const completeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(!!initialSearch);
   const [searchQuery, setSearchQuery] = useState(initialSearch ?? "");
@@ -658,6 +727,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   const dismissKeyboardOnOutsideTap = searchOpen ? Keyboard.dismiss : undefined;
 
   const listRef = useRef<GHFlatList<Todo>>(null);
+  const restOffsetRef = useRef<number | null>(null);
   // Soglia in px oltre la quale compare la freccia "torna in cima": circa
   // due schermate di scroll, così non spunta al primo movimento.
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -700,7 +770,10 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         // Riapplica ciò che è ancora in coda (todo aggiunti/spuntati/
         // eliminati offline): il server non li conosce ancora e li
         // cancellerebbe dallo schermo.
-        const data = { ...fetched, todos: applyPendingToTodos(listId, fetched.todos ?? []) };
+        const data = {
+          ...fetched,
+          todos: applyTodoImportant(applyPendingToTodos(listId, fetched.todos ?? [])),
+        };
 
         setSortOption(effectiveSortOf(data));
         // Il refetch silenzioso all'apertura di solito riporta esattamente
@@ -868,8 +941,32 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         return sorted;
       });
       enqueueToggleTodo(todoId).then(processQueue);
+      if (completeTimerRef.current) clearTimeout(completeTimerRef.current);
+      const target = todosRef.current.find((x) => x.id === todoId);
+      if (target && !target.completed) {
+        setPendingComplete({ id: todoId, title: target.title });
+        completeTimerRef.current = setTimeout(() => setPendingComplete(null), UNDO_MS);
+      } else {
+        setPendingComplete(null);
+      }
     },
     [listId, sortOption]
+  );
+
+  const handleUndoComplete = useCallback(() => {
+    if (!pendingComplete) return;
+    const id = pendingComplete.id;
+    if (completeTimerRef.current) clearTimeout(completeTimerRef.current);
+    setPendingComplete(null);
+    // Riapre la ToDo: stessa via del tocco sul cerchio (l'evento serve solo per le particelle di chi completa).
+    handleToggle(id, { nativeEvent: { pageX: 0, pageY: 0 } } as unknown as GestureResponderEvent);
+  }, [pendingComplete, handleToggle]);
+
+  useEffect(
+    () => () => {
+      if (completeTimerRef.current) clearTimeout(completeTimerRef.current);
+    },
+    []
   );
 
   const commitPendingDelete = useCallback(() => {
@@ -967,12 +1064,38 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   const handleMoveTopTodo = useCallback(
     (todo: Todo) => {
       const rest = todosRef.current.filter((x) => x.id !== todo.id);
-      const withIndex = [todo, ...rest].map((x, i) => ({ ...x, _originalIndex: i }));
+      const withIndex = importantFirst([todo, ...rest]).map((x, i) => ({ ...x, _originalIndex: i }));
       setTodos(withIndex);
       if (listId > 0) reorderTodos(String(listId), withIndex.map((x) => x.id));
       listRef.current?.scrollToOffset({ offset: 0, animated: true });
     },
     [listId]
+  );
+
+  const handleImportant = useCallback(
+    (todo: Todo) => {
+      const next = !todo.is_important;
+      const apply = (value: boolean) =>
+        setTodos((prev) => {
+          const updated = importantFirst(
+            prev.map((x) => (x.id === todo.id ? { ...x, is_important: value } : x))
+          ).map((x, i) => ({ ...x, _originalIndex: i }));
+          updateListTodosCacheTodos(listId, updated);
+          return updated;
+        });
+      playCreateFeedback();
+      noteTodoImportant(todo.id, next);
+      apply(next);
+      if (next) listRef.current?.scrollToOffset({ offset: 0, animated: true });
+      if (todo.id > 0) {
+        setTodoImportant(todo.id, next).catch(() => {
+          noteTodoImportant(todo.id, !next);
+          apply(!next);
+          showAlert("error", "Impossibile aggiornare la ToDo. Riprova.");
+        });
+      }
+    },
+    [listId, showAlert]
   );
 
   const handleCopyTodo = useCallback(
@@ -1130,12 +1253,26 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   // scroll (quando la si supera e quando si torna sopra), non ad ogni
   // evento, così il re-render non si ripete mentre si scorre.
   const handleScrollOffset = useCallback((y: number) => {
+    if (restOffsetRef.current === null && y <= 0) restOffsetRef.current = y;
     setShowScrollTop((prev) => (prev ? y > SCROLL_TOP_THRESHOLD / 2 : y > SCROLL_TOP_THRESHOLD));
   }, []);
 
   const scrollToTop = useCallback(() => {
-    listRef.current?.scrollToOffset({ offset: 0, animated: true });
-  }, []);
+    // La cima vera è sotto lo 0: con l'intestazione nativa (titolo grande) il
+    // contenuto parte da un offset negativo. Si usa quello osservato a riposo.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mod = require("../../modules/tab-bar-observer/src/TabBarObserverModule").default;
+      if (typeof mod.scrollToTop === "function") {
+        mod.scrollToTop();
+        return;
+      }
+    } catch {
+      // modulo nativo non disponibile: ripiego JS (si ferma a offset 0)
+    }
+    const top = restOffsetRef.current ?? -headerHeight;
+    listRef.current?.scrollToOffset({ offset: Math.min(0, top), animated: true });
+  }, [headerHeight]);
 
   // Opacità della tinta+icona della freccia: applicata SOLO a questo layer,
   // che sta sopra il vetro, mai al contenitore che lo racchiude (vedi il
@@ -1154,7 +1291,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   }));
 
   const handleReorder = (data: Todo[]) => {
-    const withIndex = data.map((t, i) => ({ ...t, _originalIndex: i }));
+    const withIndex = importantFirst(data).map((t, i) => ({ ...t, _originalIndex: i }));
     setTodos(withIndex);
     if (listId > 0) reorderTodos(String(listId), withIndex.map((t) => t.id));
   };
@@ -1166,14 +1303,36 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   };
 
   const filteredTodos = useMemo(() => {
-    if (!searchQuery.trim()) return todos;
+    if (!searchQuery.trim()) return importantFirst(todos);
     const query = searchQuery.toLowerCase().trim();
-    return todos.filter(
+    return importantFirst(todos).filter(
       (t) =>
         t.title.toLowerCase().includes(query) ||
         (t.unit && t.unit.toLowerCase().includes(query))
     );
   }, [todos, searchQuery]);
+
+  // Paginazione "alla WhatsApp": si montano solo le prime ToDo; arrivati in
+  // fondo compare lo spinner nativo e ne arrivano altre. Con liste da 100+
+  // ToDo evita di montare e ridisegnare ogni volta tutte le righe.
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [searchQuery, listId]);
+  const hasMore = filteredTodos.length > visibleCount;
+  const visibleTodos = useMemo(
+    () => (hasMore ? filteredTodos.slice(0, visibleCount) : filteredTodos),
+    [filteredTodos, visibleCount, hasMore]
+  );
+  const handleEndReached = useCallback(() => {
+    if (!hasMore || loadingMore) return;
+    setLoadingMore(true);
+    setTimeout(() => {
+      setVisibleCount((c) => c + PAGE_SIZE);
+      setLoadingMore(false);
+    }, 450);
+  }, [hasMore, loadingMore]);
 
   const canDrag = sortOption === "created" && !searchQuery.trim();
 
@@ -1246,6 +1405,21 @@ export default function ListDetailScreen({ route, navigation }: Props) {
                         },
                       ]
                     : []),
+                  {
+                    type: "action" as const,
+                    label: "Rivedi la guida di questa pagina",
+                    icon: { type: "sfSymbol" as const, name: "questionmark.circle" as const },
+                    onPress: () => setTimeout(() => restartTour("todoCreate"), 250),
+                  },
+                  {
+                    type: "action" as const,
+                    label: "Azzera tutte le guide",
+                    icon: { type: "sfSymbol" as const, name: "arrow.counterclockwise" as const },
+                    onPress: () => {
+                      resetAllTours();
+                      showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                    },
+                  },
                 ],
               },
             },
@@ -1379,9 +1553,9 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     <View style={{ flex: 1 }}>
       <DraggableFlatList
         ref={listRef}
-        data={isLoading ? [] : filteredTodos}
+        data={isLoading ? [] : visibleTodos}
         keyExtractor={(todo) => String(todo.id)}
-        onDragEnd={({ data }) => handleReorder(data)}
+        onDragEnd={({ data }) => handleReorder(hasMore ? [...data, ...filteredTodos.slice(visibleCount)] : data)}
         // `onScrollOffsetChange`, non `onScroll`: DraggableFlatList registra
         // internamente il proprio handler di scroll (gli serve per il drag),
         // che sostituisce l'onScroll passato come prop.
@@ -1403,10 +1577,19 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         // ritestare (vedi note di prestazioni in questo file).
         initialNumToRender={6}
         maxToRenderPerBatch={6}
-        windowSize={11}
+        windowSize={5}
         updateCellsBatchingPeriod={50}
         ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
         ListHeaderComponent={listHeader}
+        onEndReached={handleEndReached}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={
+          hasMore ? (
+            <View style={{ height: 56, alignItems: "center", justifyContent: "center" }}>
+              {loadingMore ? <ActivityIndicator color={t.sub} /> : null}
+            </View>
+          ) : null
+        }
         ListEmptyComponent={
           isLoading ? null : (
             <Animated.View entering={FadeInDown.duration(360)} style={{ marginTop: 28, alignItems: "center", gap: 12 }}>
@@ -1439,6 +1622,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
             onDuplicate={handleDuplicateTodo}
             onMoveTop={handleMoveTopTodo}
             onCopy={handleCopyTodo}
+            onImportant={handleImportant}
           />
         )}
       />
@@ -1449,7 +1633,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
           antenato ha opacità animata. La comparsa è affidata a `visible`. */}
       <View
         pointerEvents={showScrollTop ? "auto" : "none"}
-        style={{ position: "absolute", right: 20, bottom: insets.bottom + 16 + 60 + 12 }}
+        style={{ position: "absolute", right: 20, bottom: barBottom + 60 + 16 }}
       >
         <Pressable onPress={scrollToTop} accessibilityLabel="Torna in cima">
           <View style={{ width: 48, height: 48, borderRadius: 24, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
@@ -1469,16 +1653,21 @@ export default function ListDetailScreen({ route, navigation }: Props) {
 
       {/* Campo rapido "Nuova ToDo": Invio o freccia aprono la modale con il
           titolo già scritto (quantità, unità e descrizione facoltative). */}
+      <BottomFade height={barBottom + 60 + 40} />
       <KeyboardAvoidingView
         behavior="padding"
         pointerEvents="box-none"
         style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}
       >
-        <View style={{ paddingHorizontal: 20, paddingBottom: insets.bottom + 12 }}>
+        <View style={{ paddingHorizontal: 20, paddingBottom: barBottom }}>
           {pendingDelete && (
             <Animated.View
-              entering={SlideInDown.springify().damping(18)}
-              exiting={SlideOutDown.duration(180)}
+              entering={FadeInUp.duration(280).easing(Easing.out(Easing.cubic))}
+              exiting={FadeOutDown.duration(200).easing(Easing.in(Easing.quad))}
+            >
+            <SwipeDismiss
+              direction="down"
+              onDismiss={commitPendingDelete}
               style={{ marginBottom: 10, height: 52, borderRadius: 26, overflow: "hidden", flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 8, gap: 10 }}
             >
               <GlassSurface style={StyleSheet.absoluteFill} colorScheme={t.dark ? "dark" : "light"} tint={t.dark ? "dark" : "light"} intensity={80} />
@@ -1494,6 +1683,38 @@ export default function ListDetailScreen({ route, navigation }: Props) {
                 <SymbolView name="arrow.uturn.backward" size={15} weight="bold" tintColor={t.dotInk} />
                 <Text style={{ fontFamily: FONT.extrabold, fontSize: 14, color: t.dotInk }}>Annulla</Text>
               </Pressable>
+            </SwipeDismiss>
+            </Animated.View>
+          )}
+          {!pendingDelete && pendingComplete && (
+            <Animated.View
+              key={pendingComplete.id}
+              entering={FadeInUp.duration(280).easing(Easing.out(Easing.cubic))}
+              exiting={FadeOutDown.duration(200).easing(Easing.in(Easing.quad))}
+            >
+            <SwipeDismiss
+              direction="down"
+              onDismiss={() => {
+                if (completeTimerRef.current) clearTimeout(completeTimerRef.current);
+                setPendingComplete(null);
+              }}
+              style={{ marginBottom: 10, height: 52, borderRadius: 26, overflow: "hidden", flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 8, gap: 10 }}
+            >
+              <GlassSurface style={StyleSheet.absoluteFill} colorScheme={t.dark ? "dark" : "light"} tint={t.dark ? "dark" : "light"} intensity={80} />
+              <Text numberOfLines={1} style={{ flex: 1, fontFamily: FONT.bold, fontSize: 15, color: t.ink }}>
+                <Text style={{ fontFamily: FONT.extrabold }}>{pendingComplete.title}</Text> completata
+              </Text>
+              <Pressable
+                onPress={handleUndoComplete}
+                accessibilityRole="button"
+                accessibilityLabel="Annulla completamento"
+                style={{ height: 38, paddingHorizontal: 14, borderRadius: 19, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: pal.dot }}
+              >
+                <SymbolView name="arrow.uturn.backward" size={15} weight="bold" tintColor={t.dotInk} />
+                <Text style={{ fontFamily: FONT.extrabold, fontSize: 14, color: t.dotInk }}>Annulla</Text>
+              </Pressable>
+              <UndoCountdown color={pal.dot} />
+            </SwipeDismiss>
             </Animated.View>
           )}
           <View style={{ height: 60, borderRadius: 30, overflow: "hidden", flexDirection: "row", alignItems: "center", paddingLeft: 18, paddingRight: 8, gap: 10 }}>

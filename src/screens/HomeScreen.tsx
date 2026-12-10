@@ -13,7 +13,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import Animated, { FadeIn } from "react-native-reanimated";
+import Animated, { Easing, FadeIn, LinearTransition } from "react-native-reanimated";
 import {
   deleteCategory,
   fetchAllCategories,
@@ -22,6 +22,7 @@ import {
   fetchListsSortOrder,
   getSelectedCategory,
   saveSelectedCategory,
+  setListImportant,
   updateCategorySortAlpha,
   updateListsSortOrder,
 } from "../api/todos";
@@ -32,6 +33,7 @@ import ListTile from "../components/ListTile";
 import GlassPill from "../components/GlassPill";
 import { EmptyNote } from "../components/PersonRow";
 import PaperBackdrop from "../components/PaperBackdrop";
+import TabBarFade from "../components/TabBarFade";
 import ParticleBurst, { type ParticleBurstRef } from "../components/ParticleBurst";
 import ShareListModal from "../components/ShareListModal";
 import Skeleton from "../components/Skeleton";
@@ -40,11 +42,14 @@ import { useNotifications } from "../context/NotificationContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTour } from "../context/TourContext";
 import { FONT, LOGO, listPalette } from "../design/tokens";
+import { useTourOnFocus } from "../hooks/useTourOnFocus";
+import { onLaunchDone } from "../services/launchGate";
 import { useTourTarget } from "../hooks/useTourTarget";
 import TourTargetView from "../components/TourTargetView";
 import { onUi } from "../services/uiBus";
 import { navigationRef } from "../navigation/navigationRef";
 import type { RootStackParamList } from "../navigation/types";
+import { Button as NativeButton, ContextMenu, Host, RNHostView } from "@expo/ui/swift-ui";
 import { confirmDestructive } from "../services/confirm";
 import { playCreateFeedback, playDeleteFeedback } from "../services/feedback";
 import { syncSiriLists } from "../services/siriSync";
@@ -63,6 +68,7 @@ import {
   setListTodosCache,
   updateListTodosCacheTodos,
 } from "../services/storage";
+import { applyListImportant, noteListImportant } from "../services/importantOverrides";
 import {
   applyPendingToHome,
   enqueueArchiveList,
@@ -81,6 +87,9 @@ import { withNetworkPriority } from "../services/prefetch";
 import type { Category, ListSortOption, TodoList } from "../types/todo";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Home">;
+
+/** Scorrimento delle card quando cambiano posto (variante A dell'anteprima). */
+const LIST_SLIDE = LinearTransition.duration(650).easing(Easing.bezier(0.22, 1, 0.36, 1).factory());
 
 export default function HomeScreen({ navigation, route }: Props) {
   // La stessa schermata serve le schede Liste (attive) e Archivio.
@@ -143,7 +152,8 @@ export default function HomeScreen({ navigation, route }: Props) {
   // non è mai un numero a caso di placeholder scollegato dal contenuto reale.
   const [skeletonCount, setSkeletonCount] = useState(() => getLastListsCount() ?? 3);
   const { showAlert } = useAlert();
-  const { startTour, rehydrated: toursRehydrated } = useTour();
+  const { startTour, restartTour, resetAllTours, rehydrated: toursRehydrated } = useTour();
+  useTourOnFocus((route.params as { archived?: boolean } | undefined)?.archived === true ? "archive" : "home", 1100);
   const categoryPickerTarget = useTourTarget("category-picker-button");
 
   // Tour di benvenuto al primo focus utile: aspetta che TourProvider abbia
@@ -156,8 +166,14 @@ export default function HomeScreen({ navigation, route }: Props) {
   useEffect(() => {
     if (!toursRehydrated || welcomeTourAttemptedRef.current) return;
     welcomeTourAttemptedRef.current = true;
-    const timer = setTimeout(() => startTour("welcome"), 600);
-    return () => clearTimeout(timer);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = onLaunchDone(() => {
+      timer = setTimeout(() => startTour("welcome"), 900);
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
   }, [toursRehydrated, startTour]);
 
   // Modale lista
@@ -175,6 +191,11 @@ export default function HomeScreen({ navigation, route }: Props) {
   const [shareListTarget, setShareListTarget] = useState<TodoList | null>(null);
   // Anteprima con azioni (pressione lunga su una card).
   const [previewListId, setPreviewListId] = useState<number | null>(null);
+  const [liftedListId, setLiftedListId] = useState<number | null>(null);
+  // Lo scorrimento delle card vale SOLO per i riordini voluti dall'utente
+  // (es. segna importante). Se l'ordine cambia per i dati (si torna da una
+  // lista modificata, arriva la fetch) le card si assestano senza muoversi.
+  const [sliding, setSliding] = useState(false);
   // "+ Nuova" categoria dal form lista: dopo averla creata (o annullata) si
   // torna al form lista senza perdere quel che era stato scritto.
   const catFromFormRef = useRef(false);
@@ -205,7 +226,7 @@ export default function HomeScreen({ navigation, route }: Props) {
         if (Array.isArray(fetched)) {
           // Riapplica ciò che l'utente ha fatto ma il server non conosce
           // ancora (liste create/eliminate/modificate in coda).
-          const data = applyPendingToHome(fetched, categoriesRef.current).lists;
+          const data = applyListImportant(applyPendingToHome(fetched, categoriesRef.current).lists);
           setLists(data);
           // Anche 0 va persistito: altrimenti un utente senza liste continua a
           // vedere lo skeleton count di default (3) a ogni apertura, invece
@@ -257,6 +278,7 @@ export default function HomeScreen({ navigation, route }: Props) {
   // gira anche in quel caso (a ogni volta che la Home riceve focus), a
   // differenza di un useEffect puro che gira solo al mount del componente.
   const loadedUsernameRef = useRef<string | null>(snapshot.username);
+  const categoryAlphaLockUntil = useRef(0);
 
   useFocusEffect(
     useCallback(() => {
@@ -321,7 +343,11 @@ export default function HomeScreen({ navigation, route }: Props) {
             setSortOption(order);
             setHomePrefs({ listSort: order });
           }
-          if (alpha !== null) {
+          // Una scelta appena fatta dall'utente vince per qualche secondo sulla
+          // risposta del server, che può essere ancora quella vecchia (il PATCH
+          // è in volo su un backend a worker singolo): senza, l'ordine tornava
+          // indietro da solo e sembrava che il comando non facesse nulla.
+          if (alpha !== null && Date.now() > categoryAlphaLockUntil.current) {
             setCategorySortAlpha(alpha);
             setHomePrefs({ categorySortAlpha: alpha });
           }
@@ -391,10 +417,11 @@ export default function HomeScreen({ navigation, route }: Props) {
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const unsubscribe = onListTodosChanged((changedListId, todos) => {
-      const summary = (todos as Array<{ id: number; title?: string; completed: boolean }>).map((t) => ({
+      const summary = (todos as Array<{ id: number; title?: string; completed: boolean; is_important?: boolean }>).map((t) => ({
         id: t.id,
         title: t.title,
         completed: t.completed,
+        is_important: t.is_important,
       }));
       setLists((prev) => {
         if (!prev.some((l) => l.id === changedListId)) return prev;
@@ -639,15 +666,19 @@ export default function HomeScreen({ navigation, route }: Props) {
   );
 
   const sortedLists = useMemo(() => {
-    return [...filteredLists].sort((a, b) => {
+    const sorted = [...filteredLists].sort((a, b) => {
       if (sortOption === "alphabetical") return a.name.localeCompare(b.name);
       if (sortOption === "complete") {
-        const aComplete = a.todos.filter((t) => t.completed).length / (a.todos.length || 1);
-        const bComplete = b.todos.filter((t) => t.completed).length / (b.todos.length || 1);
-        return aComplete - bComplete;
+        // In cima le liste con più ToDo ancora da fare; a parità, ordine
+        // alfabetico (stabile: niente scambi casuali fra liste uguali).
+        const aLeft = a.todos.filter((t) => !t.completed).length;
+        const bLeft = b.todos.filter((t) => !t.completed).length;
+        return bLeft - aLeft || a.name.localeCompare(b.name);
       }
       return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
     });
+    // Le liste importanti stanno sempre in cima (ordine relativo invariato).
+    return [...sorted.filter((l) => l.is_important), ...sorted.filter((l) => !l.is_important)];
   }, [filteredLists, sortOption]);
 
   const sortedCategories = useMemo(
@@ -729,6 +760,38 @@ export default function HomeScreen({ navigation, route }: Props) {
     setSelectedIds([]);
   };
 
+  const applyImportant = (targets: TodoList[]) => {
+    if (targets.length === 0) return;
+    // Se sono tutte già importanti le si toglie, altrimenti le si segna tutte.
+    const value = !targets.every((l) => l.is_important);
+    const ids = new Set(targets.map((l) => l.id));
+    targets.forEach((l) => noteListImportant(l.id, value));
+    setSliding(true);
+    setTimeout(() => setSliding(false), 1100);
+    if (targets.length === 1) {
+      setLiftedListId(targets[0].id);
+      setTimeout(() => setLiftedListId(null), 900);
+    }
+    const nextLists = listsRef.current.map((l) => (ids.has(l.id) ? { ...l, is_important: value } : l));
+    setLists(nextLists);
+    persistHome(nextLists, null);
+    targets.forEach((l) => {
+      setListImportant(l.id, value).catch(() => {
+        noteListImportant(l.id, !value);
+        const back = listsRef.current.map((x) => (x.id === l.id ? { ...x, is_important: !value } : x));
+        setLists(back);
+        persistHome(back, null);
+        showAlert("error", "Impossibile aggiornare la lista. Riprova.");
+      });
+    });
+    showAlert(
+      "success",
+      targets.length === 1
+        ? value ? "Lista segnata come importante" : "Lista non più importante"
+        : value ? `${targets.length} liste importanti` : `${targets.length} liste non più importanti`
+    );
+  };
+
   const handleDeleteSelected = async () => {
     const targets = selectedLists;
     if (targets.length === 0) return;
@@ -756,14 +819,15 @@ export default function HomeScreen({ navigation, route }: Props) {
   // --- Categorie: ordine A–Z, eliminazione ---
   const handleToggleCategorySort = () => {
     const next = !categorySortAlpha;
+    categoryAlphaLockUntil.current = Date.now() + 20000;
     setCategorySortAlpha(next);
     setHomePrefs({ categorySortAlpha: next });
     showAlert("success", next ? "Categorie in ordine alfabetico" : "Categorie nell'ordine di creazione");
     updateCategorySortAlpha(next).catch((err) => console.error("Errore salvataggio ordine categorie:", err));
   };
 
-  const handleDeleteCategory = async () => {
-    const cat = selectedCategory;
+  const handleDeleteCategory = async (target?: Category) => {
+    const cat = target ?? selectedCategory;
     if (!cat) return;
     const ok = await confirmDestructive({
       message: `Eliminare la categoria «${cat.name}»? Le sue liste restano, ma senza categoria.`,
@@ -776,14 +840,18 @@ export default function HomeScreen({ navigation, route }: Props) {
     const nextLists = listsRef.current.map((l) => (l.category?.id === cat.id ? { ...l, category: null } : l));
     setCategories(nextCategories);
     setLists(nextLists);
-    setSelectedCategory(null);
-    setHomePrefs({ selectedCategoryId: null });
+    // Se era la categoria in uso si torna a "Tutte"; altrimenti resta com'è.
+    const wasSelected = selectedCategory?.id === cat.id;
+    if (wasSelected) {
+      setSelectedCategory(null);
+      setHomePrefs({ selectedCategoryId: null });
+    }
     persistHome(nextLists, nextCategories);
     showAlert("success", "Categoria eliminata");
     if (cat.id > 0) {
       try {
         await deleteCategory(cat.id);
-        saveSelectedCategory(null).catch(() => {});
+        if (wasSelected) saveSelectedCategory(null).catch(() => {});
       } catch (err) {
         console.error("Errore eliminazione categoria:", err);
         showAlert("error", "Impossibile eliminare la categoria. Controlla la connessione.");
@@ -954,34 +1022,21 @@ export default function HomeScreen({ navigation, route }: Props) {
                 icon: { type: "sfSymbol", name: "person.crop.circle.badge.plus" },
                 onPress: () => navigation.navigate("FriendRequests"),
               },
-              ...(selectedCategory
-                ? [
-                    {
-                      type: "submenu" as const,
-                      label: `Categoria «${selectedCategory.name}»`,
-                      icon: { type: "sfSymbol" as const, name: "tag" as const },
-                      items: [
-                        {
-                          type: "action" as const,
-                          label: "Modifica categoria",
-                          icon: { type: "sfSymbol" as const, name: "pencil" as const },
-                          onPress: () => {
-                            setEditCatId(selectedCategory.id);
-                            setCatName(selectedCategory.name);
-                            setShowCatForm(true);
-                          },
-                        },
-                        {
-                          type: "action" as const,
-                          label: "Elimina categoria",
-                          icon: { type: "sfSymbol" as const, name: "trash" as const },
-                          destructive: true,
-                          onPress: handleDeleteCategory,
-                        },
-                      ],
-                    },
-                  ]
-                : []),
+              {
+                type: "action",
+                label: "Rivedi la guida di questa pagina",
+                icon: { type: "sfSymbol", name: "questionmark.circle" },
+                onPress: () => setTimeout(() => restartTour(showArchived ? "archive" : "home"), 250),
+              },
+              {
+                type: "action",
+                label: "Azzera tutte le guide",
+                icon: { type: "sfSymbol", name: "arrow.counterclockwise" },
+                onPress: () => {
+                  resetAllTours();
+                  showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                },
+              },
             ],
           },
         },
@@ -1096,17 +1151,39 @@ export default function HomeScreen({ navigation, route }: Props) {
           >
             <GlassPill label="Tutte" active={selectedCategory === null} onPress={() => handleSelectCategory(null)} />
             {sortedCategories.map((cat) => (
-              <GlassPill
-                key={cat.id}
-                label={cat.name}
-                active={selectedCategory?.id === cat.id}
-                onPress={() => handleSelectCategory(cat)}
-                onLongPress={() => {
-                  setEditCatId(cat.id);
-                  setCatName(cat.name);
-                  setShowCatForm(true);
-                }}
-              />
+              // Pressione lunga: menù nativo con le due scelte, come sulle ToDo.
+              <Host key={cat.id} matchContents colorScheme={t.dark ? "dark" : "light"}>
+                <ContextMenu>
+                  <ContextMenu.Items>
+                    <NativeButton
+                      label="Modifica"
+                      systemImage="pencil"
+                      onPress={() =>
+                        setTimeout(() => {
+                          setEditCatId(cat.id);
+                          setCatName(cat.name);
+                          setShowCatForm(true);
+                        }, 180)
+                      }
+                    />
+                    <NativeButton
+                      label="Elimina"
+                      systemImage="trash"
+                      role="destructive"
+                      onPress={() => setTimeout(() => handleDeleteCategory(cat), 180)}
+                    />
+                  </ContextMenu.Items>
+                  <ContextMenu.Trigger>
+                    <RNHostView matchContents>
+                      <GlassPill
+                        label={cat.name}
+                        active={selectedCategory?.id === cat.id}
+                        onPress={() => handleSelectCategory(cat)}
+                      />
+                    </RNHostView>
+                  </ContextMenu.Trigger>
+                </ContextMenu>
+              </Host>
             ))}
           </ScrollView>
         </View>
@@ -1146,7 +1223,15 @@ export default function HomeScreen({ navigation, route }: Props) {
               </Text>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
                 {group.lists.map((list, li) => (
-                  <TourTargetView key={list.id} targetId="home-first-list" enabled={gi === 0 && li === 0}>
+                  <Animated.View
+                    key={list.id}
+                    // Variante A "Scivolamento": quando una lista cambia posto,
+                    // tutte scorrono insieme al nuovo posto con una curva
+                    // morbida; quella appena spostata passa sopra le altre.
+                    layout={sliding ? LIST_SLIDE : undefined}
+                    style={{ zIndex: liftedListId === list.id ? 5 : 0 }}
+                  >
+                  <TourTargetView targetId="home-first-list" enabled={gi === 0 && li === 0}>
                   <ListTile
                     list={list}
                     width={tileWidth}
@@ -1160,12 +1245,14 @@ export default function HomeScreen({ navigation, route }: Props) {
                     }}
                   />
                   </TourTargetView>
+                  </Animated.View>
                 ))}
               </View>
             </View>
           ))
         )}
       </ScrollView>
+      <TabBarFade />
 
 
       {/* Creazione/modifica lista e categoria: sheet di vetro dal basso */}
@@ -1208,6 +1295,7 @@ export default function HomeScreen({ navigation, route }: Props) {
         onEdit={handleEditList}
         onShare={(l) => setShareListTarget(l)}
         onArchive={(l) => handleArchiveList(l.id, !!l.is_archived)}
+        onImportant={(l) => applyImportant([l])}
         onDelete={async (l) => {
           const ok = await confirmDestructive({
             message: `Eliminare «${l.name}» e tutte le sue ToDo? Non si può annullare.`,

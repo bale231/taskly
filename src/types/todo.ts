@@ -18,6 +18,7 @@ export interface TodoSummary {
   text?: string;
   title?: string;
   completed: boolean;
+  is_important?: boolean;
 }
 
 export interface TodoList {
@@ -30,6 +31,8 @@ export interface TodoList {
   is_owner?: boolean;
   is_shared?: boolean;
   is_archived?: boolean;
+  /** Importante: resta in cima alla Home e pulsa. */
+  is_important?: boolean;
   can_edit?: boolean;
   shared_by?: SharedBy | null;
 }
@@ -39,6 +42,8 @@ export interface Todo {
   title: string;
   description?: string | null;
   completed: boolean;
+  /** Importante: resta in cima alla lista e pulsa. */
+  is_important?: boolean;
   quantity?: number | null;
   unit?: string | null;
   created_by?: SharedBy | null;

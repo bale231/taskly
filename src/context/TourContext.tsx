@@ -42,6 +42,8 @@ interface TourContextType {
   activeTargetId: string | null;
   /** Avvia un tour, solo se non è già stato completato/saltato in passato. */
   startTour: (id: TourId) => void;
+  /** Rivede la guida di una pagina anche se già completata (menù ⋯). */
+  restartTour: (id: TourId) => void;
   /** Passa allo step successivo, o chiude il tour se era l'ultimo. Se lo
    * step successivo richiede una navigazione, la esegue prima di mostrarlo. */
   nextStep: () => void;
@@ -100,8 +102,20 @@ export function TourProvider({ children }: { children: ReactNode }) {
     [rehydrated, completedTours, activeTourId]
   );
 
+  const restartTour = useCallback((id: TourId) => {
+    setCompletedTours((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setActiveTourId(id);
+    setActiveStepIndex(0);
+    setActiveRect(null);
+  }, []);
+
   const finishTour = useCallback((id: TourId) => {
-    setCompletedTours((prev) => new Set(prev).add(id));
+    // Il tour di benvenuto copre già la guida della Home.
+    setCompletedTours((prev) => (id === "welcome" ? new Set(prev).add(id).add("home") : new Set(prev).add(id)));
     setActiveTourId(null);
     setActiveStepIndex(0);
     setActiveRect(null);
@@ -137,7 +151,16 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const reportTargetRect = useCallback(
     (targetId: string, rect: TargetRect | null) => {
       if (targetId !== activeTargetId) return;
-      setActiveRect(rect);
+      // Misure uguali (entro mezzo punto) non devono ridisegnare tutto.
+      setActiveRect((prev) =>
+        prev && rect &&
+        Math.abs(prev.x - rect.x) < 0.5 &&
+        Math.abs(prev.y - rect.y) < 0.5 &&
+        Math.abs(prev.width - rect.width) < 0.5 &&
+        Math.abs(prev.height - rect.height) < 0.5
+          ? prev
+          : rect
+      );
     },
     [activeTargetId]
   );
@@ -159,6 +182,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
         activeRect,
         activeTargetId,
         startTour,
+        restartTour,
         nextStep,
         prevStep,
         skipTour,

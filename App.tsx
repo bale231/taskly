@@ -4,10 +4,12 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
+import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { proactiveTokenRefresh } from "./src/api/auth";
 import AnimatedAlert from "./src/components/AnimatedAlert";
+import LaunchAnimation, { LAUNCH_ENTRANCE_MS } from "./src/components/LaunchAnimation";
 import NotificationPopup from "./src/components/NotificationPopup";
 import SupportWidget from "./src/components/SupportWidget";
 import TourOverlay from "./src/components/TourOverlay";
@@ -21,9 +23,9 @@ import { prefetchAll } from "./src/services/prefetch";
 import { isMigrated, migrateFromAsyncStorage } from "./src/services/kv";
 import { clearSessionTokensIfNeeded } from "./src/services/storage";
 
-// Lo splash NATIVO resta visibile finché la prima schermata vera non è
-// montata (lo nasconde RootNavigator in onReady): niente schermata
-// intermedia, niente animazione da attendere.
+// Lo splash NATIVO resta visibile finché non parte LaunchAnimation (l'icona
+// che si ricompone, a tutto schermo sopra la prima schermata): è lei a
+// nasconderlo, poi si dissolve quando RootNavigator segnala onReady.
 SplashScreen.preventAutoHideAsync().catch(() => {});
 SplashScreen.setOptions({ fade: true, duration: 180 });
 
@@ -61,31 +63,46 @@ export default function App() {
       });
   }, [ready]);
 
+  // L'animazione di avvio si monta da sola, nel primo commit, così lo splash
+  // nativo si toglie subito e l'icona si compone. Il resto dell'app (pesante:
+  // il suo montaggio occupa il thread principale e congela ogni animazione) si
+  // monta solo a entrata finita, nascosto sotto l'icona.
+  const [treeMounted, setTreeMounted] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setTreeMounted(true), LAUNCH_ENTRANCE_MS);
+    return () => clearTimeout(id);
+  }, []);
+
   if (!ready) return null;
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <SafeAreaProvider>
-        <NetworkProvider>
-          <ThemeProvider>
-            <NotificationProvider>
-              <AlertProvider>
-                <TourProvider>
-                  <BottomSheetModalProvider>
-                    <StatusBar style="auto" />
-                    <RootNavigator />
-                    <NotificationPopup />
-                    <SupportWidget />
-                    <GlobalAlert />
-                    <TourOverlay />
-                  </BottomSheetModalProvider>
-                </TourProvider>
-              </AlertProvider>
-            </NotificationProvider>
-          </ThemeProvider>
-        </NetworkProvider>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+    <View style={{ flex: 1 }}>
+      {treeMounted && (
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <SafeAreaProvider>
+            <NetworkProvider>
+              <ThemeProvider>
+                <NotificationProvider>
+                  <AlertProvider>
+                    <TourProvider>
+                      <BottomSheetModalProvider>
+                        <StatusBar style="auto" />
+                        <RootNavigator />
+                        <NotificationPopup />
+                        <SupportWidget />
+                        <GlobalAlert />
+                        <TourOverlay />
+                      </BottomSheetModalProvider>
+                    </TourProvider>
+                  </AlertProvider>
+                </NotificationProvider>
+              </ThemeProvider>
+            </NetworkProvider>
+          </SafeAreaProvider>
+        </GestureHandlerRootView>
+      )}
+      <LaunchAnimation />
+    </View>
   );
 }
 

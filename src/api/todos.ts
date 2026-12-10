@@ -189,6 +189,17 @@ export async function deleteList(listId: number) {
   return null;
 }
 
+// ⚑ Segna/toglie "importante" a una lista (in cima alla Home)
+export async function setListImportant(listId: number, isImportant: boolean) {
+  const res = await fetchWithAuth(`${API_URL}/lists/${listId}/important/`, {
+    method: "PATCH",
+    body: JSON.stringify({ is_important: isImportant }),
+  });
+  assertOk(res, "setListImportant");
+  invalidateCache(/^lists?:/);
+  return res.json();
+}
+
 // 📦 Archivia/Disarchivia lista
 export async function archiveList(listId: number) {
   const res = await fetchWithAuth(`${API_URL}/lists/${listId}/archive/`, {
@@ -285,6 +296,17 @@ export async function toggleTodo(todoId: number) {
     method: "PATCH",
   });
   assertOk(res, "toggleTodo");
+  invalidateCache(/^lists?:/);
+  return res.json();
+}
+
+// ✅ PATCH segna/toglie "importante" (le importanti restano in cima)
+export async function setTodoImportant(todoId: number, isImportant: boolean) {
+  const res = await fetchWithAuth(`${API_URL}/todos/${todoId}/important/`, {
+    method: "PATCH",
+    body: JSON.stringify({ is_important: isImportant }),
+  });
+  assertOk(res, "setTodoImportant");
   invalidateCache(/^lists?:/);
   return res.json();
 }

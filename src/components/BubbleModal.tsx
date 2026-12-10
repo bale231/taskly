@@ -1,16 +1,26 @@
 import { BlurView } from "expo-blur";
-import { useEffect, useState } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, type ModalProps, type ViewStyle } from "react-native";
+import { createContext, useEffect, useState } from "react";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View, type ModalProps, type ViewStyle } from "react-native";
 import Animated, {
+  Easing,
   runOnJS,
+  useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 import AnimatedAlert from "./AnimatedAlert";
 import { useAlert } from "../context/AlertContext";
 import { useTheme } from "../context/ThemeContext";
+
+/** Trascinamento verso il basso degli sheet (la maniglia di SheetCard): lo
+ * sheet segue il dito e, se superata una soglia, chiede di chiudere. */
+export const SheetDragContext = createContext<{
+  dragY: SharedValue<number>;
+  close: () => void;
+} | null>(null);
 
 type BubbleModalProps = {
   visible: boolean;
@@ -36,6 +46,9 @@ type BubbleModalProps = {
  * usato nella webapp per le modali di Home.tsx. Unico componente per tutte
  * le modali dell'app: solo `children` e `variant` cambiano.
  */
+const AnimatedBlur = Animated.createAnimatedComponent(BlurView);
+const BLUR_INTENSITY = 45;
+
 export default function BubbleModal({
   visible,
   onRequestClose,
@@ -54,27 +67,35 @@ export default function BubbleModal({
   const overlayOpacity = useSharedValue(0);
   const scale = useSharedValue(variant === "bottom" ? 1 : 0.9);
   const translateY = useSharedValue(variant === "bottom" ? 80 : 0);
+  const dragY = useSharedValue(0);
+  // Opacità del contenuto: resta 1 per tutta la vita della modale (un antenato
+  // con opacità ≠ 1 spegne il vetro) e scende SOLO in uscita, in sincrono col
+  // blur, così sfondo e card se ne vanno insieme.
+  const contentOpacity = useSharedValue(1);
 
   useEffect(() => {
     if (visible) {
+      dragY.value = 0;
+      contentOpacity.value = 1;
       setShouldRender(true);
-      overlayOpacity.value = withTiming(1, { duration: 200 });
+      overlayOpacity.value = withTiming(1, { duration: 320, easing: Easing.out(Easing.cubic) });
       if (variant === "bottom") {
         translateY.value = withSpring(0, { damping: 16, stiffness: 200, mass: 0.7 });
       } else {
         scale.value = withSpring(1, { damping: 14, stiffness: 180, mass: 0.7 });
       }
     } else {
-      overlayOpacity.value = withTiming(0, { duration: 150 }, (finished) => {
+      overlayOpacity.value = withTiming(0, { duration: 200, easing: Easing.inOut(Easing.quad) }, (finished) => {
         if (finished) runOnJS(setShouldRender)(false);
       });
       if (variant === "bottom") {
-        translateY.value = withTiming(80, { duration: 150 });
+        translateY.value = withTiming(80, { duration: 200 });
       } else {
-        scale.value = withTiming(0.9, { duration: 150 });
+        scale.value = withTiming(0.94, { duration: 200, easing: Easing.inOut(Easing.quad) });
+        contentOpacity.value = withTiming(0, { duration: 200, easing: Easing.inOut(Easing.quad) });
       }
     }
-  }, [visible, variant, overlayOpacity, scale, translateY]);
+  }, [visible, variant, overlayOpacity, scale, translateY, dragY, contentOpacity]);
 
   // Segnala al context globale quanto tempo questa modale resta aperta, così
   // il toast in App.tsx sa quando tacere (evita il doppio alert: uno qui
@@ -86,18 +107,23 @@ export default function BubbleModal({
     return () => registerModalClosed();
   }, [shouldRender, registerModalOpen, registerModalClosed]);
 
-  const overlayStyle = useAnimatedStyle(() => ({ opacity: overlayOpacity.value }));
+  // Lo sfondo si sfoca CRESCENDO (intensità animata), non con una
+  // dissolvenza d'opacità: un antenato con opacità animata fa "scattare"
+  // UIVisualEffectView invece di sfocare in modo continuo, e spegne il vetro.
+  const scrimStyle = useAnimatedStyle(() => ({ opacity: overlayOpacity.value }));
+  const blurProps = useAnimatedProps(() => ({ intensity: overlayOpacity.value * BLUR_INTENSITY }));
   // Niente opacity qui (a differenza dell'overlay sopra): il contenuto può
   // contenere un GlassSurface (vero Liquid Glass su iOS 26+), e impostare
   // l'opacità di un suo antenato a un valore diverso da 1 disabilita
   // l'effetto in modo permanente per quell'istanza, non lo rende solo
   // invisibile. L'ingresso resta comunque "smooth" grazie allo scale/slide.
   const contentAnimStyle = useAnimatedStyle(() => ({
+    opacity: contentOpacity.value,
     // Senza transformOrigin esplicito, lo scale durante il pop-in si ancora
     // all'angolo invece che al centro (visibile come contenuto "spostato a
     // sinistra" mentre l'animazione è in corso, con width in percentuale).
     transformOrigin: variant === "popover" ? "85% 0%" : "50% 50%",
-    transform: variant === "bottom" ? [{ translateY: translateY.value }] : [{ scale: scale.value }],
+    transform: variant === "bottom" ? [{ translateY: translateY.value + dragY.value }] : [{ scale: scale.value }],
   }));
 
   // Finché la modale non serve, non si costruisce NIENTE del suo contenuto:
@@ -112,24 +138,21 @@ export default function BubbleModal({
 
   return (
     <Modal visible={shouldRender} transparent animationType="none" onRequestClose={onRequestClose}>
-      <Animated.View
-        style={[
-          {
-            flex: 1,
-            alignItems: variant === "popover" ? "flex-end" : "center",
-            justifyContent: variant === "bottom" ? "flex-end" : variant === "popover" ? "flex-start" : "center",
-            padding: variant === "bottom" ? 0 : variant === "popover" ? 12 : 16,
-          },
-          overlayStyle,
-        ]}
+      <View
+        style={{
+          flex: 1,
+          alignItems: variant === "popover" ? "flex-end" : "center",
+          justifyContent: variant === "bottom" ? "flex-end" : variant === "popover" ? "flex-start" : "center",
+          padding: variant === "bottom" ? 0 : variant === "popover" ? 12 : 16,
+        }}
       >
-        <BlurView
+        <AnimatedBlur
           style={StyleSheet.absoluteFill}
-          intensity={40}
           tint={isDark ? "dark" : "light"}
+          animatedProps={blurProps}
         />
         <Animated.View
-          style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.25)" }]}
+          style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.25)" }, scrimStyle]}
           pointerEvents="none"
         />
 
@@ -145,9 +168,11 @@ export default function BubbleModal({
           style={{ width: "100%", alignItems: variant === "popover" ? "flex-end" : "center", justifyContent: "flex-end" }}
           pointerEvents="box-none"
         >
-          <Animated.View style={[contentStyle, contentAnimStyle]} pointerEvents="box-none">
-            {children}
-          </Animated.View>
+          <SheetDragContext.Provider value={{ dragY, close: () => onRequestClose?.() }}>
+            <Animated.View style={[contentStyle, contentAnimStyle]} pointerEvents="box-none">
+              {children}
+            </Animated.View>
+          </SheetDragContext.Provider>
         </KeyboardAvoidingView>
 
         {/* Un <Modal> nativo RN è una finestra separata: un alert renderizzato
@@ -156,7 +181,7 @@ export default function BubbleModal({
             qui dentro, come ultimo figlio, lo mette sopra al contenuto di
             *questa* finestra invece che in una window separata e invisibile. */}
         <AnimatedAlert alert={alert} onClose={hideAlert} />
-      </Animated.View>
+      </View>
     </Modal>
   );
 }

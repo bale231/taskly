@@ -8,7 +8,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -25,11 +24,15 @@ import {
 import Avatar from "../components/Avatar";
 import BubbleModal from "../components/BubbleModal";
 import GlassSurface from "../components/GlassSurface";
+import NativeSwitch from "../components/NativeSwitch";
 import PaperBackdrop from "../components/PaperBackdrop";
+import TabBarFade from "../components/TabBarFade";
 import { GlassCircle, SheetButton, SheetCard, SheetSub, SheetTitle } from "../components/Sheet";
 import { useAlert } from "../context/AlertContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTour } from "../context/TourContext";
+import TourTargetView from "../components/TourTargetView";
+import { useTourOnFocus } from "../hooks/useTourOnFocus";
 import { FONT } from "../design/tokens";
 import { navigationRef } from "../navigation/navigationRef";
 import type { RootStackParamList } from "../navigation/types";
@@ -125,7 +128,8 @@ export default function ProfileScreen({ navigation }: Props) {
   const { theme, setTheme, tokens: t } = useTheme();
   const isDark = theme === "dark";
   const { showAlert } = useAlert();
-  const { resetAllTours } = useTour();
+  const { resetAllTours, restartTour } = useTour();
+  useTourOnFocus("profile");
   const [user, setUser] = useState<ProfileUser | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -343,9 +347,37 @@ export default function ProfileScreen({ navigation }: Props) {
     }
   };
 
-  // Nessun pulsante nell'intestazione: "Modifica" sta nella scheda del profilo.
+  // Menù ⋯ dell'intestazione: rivedere la guida di questa pagina o azzerarle tutte.
   useLayoutEffect(() => {
-    navigation.setOptions({ unstable_headerRightItems: () => [] });
+    navigation.setOptions({
+      unstable_headerRightItems: () => [
+        {
+          type: "menu",
+          label: "Altro",
+          icon: { type: "sfSymbol", name: "ellipsis" },
+          menu: {
+            items: [
+              {
+                type: "action",
+                label: "Rivedi la guida di questa pagina",
+                icon: { type: "sfSymbol", name: "questionmark.circle" },
+                onPress: () => setTimeout(() => restartTour("profile"), 250),
+              },
+              {
+                type: "action",
+                label: "Azzera tutte le guide",
+                icon: { type: "sfSymbol", name: "arrow.counterclockwise" },
+                onPress: () => {
+                  resetAllTours();
+                  showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigation]);
 
   const cancelEdit = () => {
@@ -394,6 +426,7 @@ export default function ProfileScreen({ navigation }: Props) {
         <PaperBackdrop />
 
         {/* Scheda del profilo: foto, nome, email, due azioni. */}
+        <TourTargetView targetId="profile-card">
         <View style={{ borderRadius: 30, overflow: "hidden", padding: 18, alignItems: "center", backgroundColor: glassTint }}>
           <GlassSurface
             style={StyleSheet.absoluteFill}
@@ -450,20 +483,23 @@ export default function ProfileScreen({ navigation }: Props) {
           </View>
         </View>
 
+        </TourTargetView>
+
         {/* Preferenze e aiuto */}
+        <TourTargetView targetId="profile-settings">
         <View style={card}>
           <Row
             icon={isDark ? "moon.fill" : "sun.max.fill"}
             color="#6A43D4"
             text="Tema scuro"
-            trailing={<Switch value={isDark} onValueChange={(v) => setTheme(v ? "dark" : "light")} />}
+            trailing={<NativeSwitch value={isDark} onValueChange={(v) => setTheme(v ? "dark" : "light")} />}
           />
           <Sep />
           <Row
             icon={pushEnabled ? "bell.fill" : "bell.slash"}
             color="#C93A4B"
             text="Notifiche push"
-            trailing={<Switch value={pushEnabled} onValueChange={handleTogglePush} disabled={togglingPush} />}
+            trailing={<NativeSwitch value={pushEnabled} onValueChange={handleTogglePush} disabled={togglingPush} />}
           />
           <Sep />
           <Row
@@ -476,17 +512,20 @@ export default function ProfileScreen({ navigation }: Props) {
             chevron={!sendingVerification}
           />
           <Sep />
+          <TourTargetView targetId="profile-guides">
           <Row
             icon="questionmark.circle"
             color="#A86A00"
-            text="Azzera tutorial"
+            text="Azzera tutte le guide"
             chevron
             onPress={() => {
               resetAllTours();
-              showAlert("success", "Tutorial azzerato: riapparirà alla prossima interazione utile.");
+              showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
             }}
           />
+          </TourTargetView>
         </View>
+        </TourTargetView>
 
         {/* Sito e account */}
         <View style={card}>
@@ -503,6 +542,7 @@ export default function ProfileScreen({ navigation }: Props) {
           <Row icon="person.crop.circle.badge.xmark" color={t.danger} text="Disattiva il mio account" danger onPress={handleDeactivate} />
         </View>
       </ScrollView>
+      <TabBarFade />
 
       {/* Modifica profilo */}
       <BubbleModal visible={showEdit} variant="bottom" onRequestClose={cancelEdit} contentStyle={{ width: "100%" }}>

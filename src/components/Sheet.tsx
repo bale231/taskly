@@ -1,5 +1,8 @@
 import { SymbolView, type SFSymbol } from "expo-symbols";
-import { Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { useContext, useMemo, useRef } from "react";
+import { PanResponder, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { withSpring } from "react-native-reanimated";
+import { SheetDragContext } from "./BubbleModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../context/ThemeContext";
 import { FONT } from "../design/tokens";
@@ -21,6 +24,33 @@ export function SheetCard({
 }) {
   const { tokens: t } = useTheme();
   const insets = useSafeAreaInsets();
+  // La maniglia in cima serve davvero: trascinandola verso il basso lo
+  // sheet segue il dito e, oltre una soglia o con uno scatto, si chiude.
+  const drag = useContext(SheetDragContext);
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderMove: (_, g) => {
+          const d = dragRef.current;
+          if (d) d.dragY.value = g.dy > 0 ? g.dy : g.dy * 0.1;
+        },
+        onPanResponderRelease: (_, g) => {
+          const d = dragRef.current;
+          if (!d) return;
+          if (g.dy > 90 || g.vy > 0.8) d.close();
+          else d.dragY.value = withSpring(0, { damping: 18, stiffness: 220 });
+        },
+        onPanResponderTerminate: () => {
+          const d = dragRef.current;
+          if (d) d.dragY.value = withSpring(0, { damping: 18, stiffness: 220 });
+        },
+      }),
+    []
+  );
   return (
     <View
       style={[
@@ -44,16 +74,14 @@ export function SheetCard({
         tint={t.dark ? "dark" : "light"}
         intensity={95}
       />
+      {/* Zona di presa ampia (tutta la larghezza, 34pt) attorno alla pillola. */}
       <View
-        style={{
-          width: 36,
-          height: 5,
-          borderRadius: 3,
-          alignSelf: "center",
-          marginBottom: 14,
-          backgroundColor: t.bar,
-        }}
-      />
+        {...pan.panHandlers}
+        accessibilityLabel="Trascina in basso per chiudere"
+        style={{ marginTop: -8, paddingTop: 8, paddingBottom: 14, marginHorizontal: -20, alignItems: "center" }}
+      >
+        <View style={{ width: 36, height: 5, borderRadius: 3, backgroundColor: t.bar }} />
+      </View>
       {children}
     </View>
   );

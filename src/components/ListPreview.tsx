@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { interpolateColor, useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from "react-native-reanimated";
 import BubbleModal from "./BubbleModal";
+import ImportantBorder, { IMPORTANT_COLOR } from "./ImportantBorder";
 import GlassSurface from "./GlassSurface";
 import { useTheme } from "../context/ThemeContext";
 import { FONT, listPalette } from "../design/tokens";
@@ -25,6 +26,7 @@ export default function ListPreview({
   onShare,
   onArchive,
   onDelete,
+  onImportant,
   onToggleTodo,
 }: {
   list: TodoList | null;
@@ -34,6 +36,8 @@ export default function ListPreview({
   onShare: (list: TodoList) => void;
   onArchive: (list: TodoList) => void;
   onDelete: (list: TodoList) => void;
+  /** Segna/toglie «importante». */
+  onImportant: (list: TodoList) => void;
   /** Spunta / riapre una ToDo direttamente dall'anteprima. */
   onToggleTodo: (list: TodoList, todoId: number) => void;
 }) {
@@ -77,6 +81,7 @@ export default function ListPreview({
               elevation: 12,
             }}
           >
+            <ImportantBorder radius={30} dark={t.dark} active={!!shown.is_important} />
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ flex: 1 }}>
                 <Text numberOfLines={2} style={{ fontFamily: FONT.black, fontSize: 24, letterSpacing: -0.4, color: t.ink }}>
@@ -121,8 +126,14 @@ export default function ListPreview({
             ) : null}
           </Pressable>
 
-          <View style={{ flexDirection: "row", justifyContent: "center", gap: 16 }}>
+          <View style={{ flexDirection: "row", justifyContent: "center", gap: 10 }}>
             <ActionButton icon="pencil" label="Modifica" onPress={act(onEdit)} />
+            <ActionButton
+              icon={shown.is_important ? "flag.slash" : "flag.fill"}
+              label={shown.is_important ? "Normale" : "Importante"}
+              tint={IMPORTANT_COLOR}
+              onPress={act(onImportant)}
+            />
             {owner ? <ActionButton icon="person.2" label="Condividi" onPress={act(onShare)} /> : null}
             <ActionButton
               icon={archived ? "tray.and.arrow.up" : "archivebox"}
@@ -235,16 +246,19 @@ function ActionButton({
   icon,
   label,
   danger,
+  tint,
   onPress,
 }: {
   icon: SFSymbol;
   label: string;
   danger?: boolean;
+  /** Colore dell'icona (es. corallo per «Importante»). */
+  tint?: string;
   onPress: () => void;
 }) {
   const { tokens: t } = useTheme();
   return (
-    <Pressable onPress={onPress} accessibilityLabel={label} style={{ width: 68, alignItems: "center", gap: 7 }}>
+    <Pressable onPress={onPress} accessibilityLabel={label} style={{ width: 62, alignItems: "center", gap: 7 }}>
       <View style={{ width: 54, height: 54, borderRadius: 27, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
         <GlassSurface
           style={StyleSheet.absoluteFill}
@@ -253,10 +267,12 @@ function ActionButton({
           intensity={85}
           isInteractive
         />
-        <SymbolView name={icon} size={22} weight="semibold" tintColor={danger ? t.danger : t.ink} />
+        <SymbolView name={icon} size={22} weight="semibold" tintColor={danger ? t.danger : (tint ?? t.ink)} />
       </View>
       <Text
         numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}
         style={{
           fontFamily: FONT.extrabold,
           fontSize: 12,

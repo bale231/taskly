@@ -1,12 +1,14 @@
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { SymbolView, type SFSymbol } from "expo-symbols";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as Haptics from "expo-haptics";
 import {
   ActivityIndicator,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -41,6 +43,8 @@ import {
 import { getAIResponse } from "../data/appKnowledgeBase";
 import { useNetwork } from "../context/NetworkContext";
 import { useTheme } from "../context/ThemeContext";
+import { useTour } from "../context/TourContext";
+import TourTargetView from "./TourTargetView";
 import { FONT, type Tokens } from "../design/tokens";
 import { onOpenSupport } from "../services/supportBus";
 import { getAnyAppCache } from "../services/storage";
@@ -260,6 +264,16 @@ export default function SupportWidget() {
   const scrollRef = useRef<ScrollView>(null);
   const chatInputRef = useRef<TextInput>(null);
 
+  // Guida dell'assistente: parte la prima volta che si apre (poi dal pulsante ?).
+  const { startTour, restartTour } = useTour();
+  const startTourRef = useRef(startTour);
+  startTourRef.current = startTour;
+  useEffect(() => {
+    if (!isOpen) return;
+    const timer = setTimeout(() => startTourRef.current("assistant"), 1100);
+    return () => clearTimeout(timer);
+  }, [isOpen]);
+
   const translateY = useSharedValue(windowH);
   const backdropOpacity = useSharedValue(0);
 
@@ -271,8 +285,8 @@ export default function SupportWidget() {
       backdropOpacity.value = withTiming(1, { duration: 220 });
       // Nessun rimbalzo: curva morbida che si ferma esattamente a 0.
       translateY.value = withTiming(0, { duration: 320, easing: Easing.out(Easing.cubic) });
-      const focusTimer = setTimeout(() => chatInputRef.current?.focus(), 380);
-      return () => clearTimeout(focusTimer);
+      // Nessun autofocus: la tastiera si apre solo se tocchi il campo.
+      return undefined;
     }
     backdropOpacity.value = withTiming(0, { duration: 180 });
     translateY.value = withTiming(windowH, { duration: 180 }, (finished) => {
@@ -300,10 +314,38 @@ export default function SupportWidget() {
   const sheetStyle = useAnimatedStyle(() => ({ transform: [{ translateY: translateY.value }] }));
   const backdropStyle = useAnimatedStyle(() => ({ opacity: backdropOpacity.value }));
 
+  const handleCloseRef = useRef<() => void>(() => {});
+  const sheetPan = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx),
+        onPanResponderMove: (_, g) => {
+          const d = g.dy > 0 ? g.dy : g.dy * 0.1;
+          translateY.value = d;
+          backdropOpacity.value = Math.max(0.25, 1 - d / 420);
+        },
+        onPanResponderRelease: (_, g) => {
+          if (g.dy > 110 || g.vy > 0.8) {
+            handleCloseRef.current();
+          } else {
+            translateY.value = withTiming(0, { duration: 220, easing: Easing.out(Easing.cubic) });
+            backdropOpacity.value = withTiming(1, { duration: 220 });
+          }
+        },
+        onPanResponderTerminate: () => {
+          translateY.value = withTiming(0, { duration: 220 });
+          backdropOpacity.value = withTiming(1, { duration: 220 });
+        },
+      }),
+    [translateY, backdropOpacity]
+  );
+
   const handleClose = () => {
     Keyboard.dismiss();
     setIsOpen(false);
   };
+
+  handleCloseRef.current = handleClose;
 
   const appendMessage = (msg: ChatMessage) => {
     setChatMessages((prev) => [...prev, msg]);
@@ -349,6 +391,14 @@ export default function SupportWidget() {
    * visibili. La conversazione precedente non si perde: resta salvata sul
    * server e si riapre dalla cronologia. */
   const handleNewChat = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    // Già una chat nuova: non cambia nulla a schermo, quindi si porta il
+    // cursore nel campo di scrittura invece di sembrare un pulsante rotto.
+    if (chatMessages.length <= 1 && !conversationId) {
+      setShowHistory(false);
+      chatInputRef.current?.focus();
+      return;
+    }
     setChatMessages([WELCOME_MESSAGE]);
     setConversationId(null);
     setChatInput("");
@@ -453,6 +503,9 @@ export default function SupportWidget() {
           />
 
           <View style={{ flex: 1, paddingBottom: keyboardUp ? 8 : insets.bottom + 4 }}>
+            {/* Trascinando maniglia e intestazione verso il basso il pannello
+                segue il dito e si chiude (soglia o scatto), come uno sheet nativo. */}
+            <View {...sheetPan.panHandlers}>
             {/* Maniglia */}
             <View
               style={{
@@ -500,11 +553,22 @@ export default function SupportWidget() {
               </View>
               {activeTab === "ai" && (
                 <>
-                  <GlassRoundButton symbol="square.and.pencil" label="Nuova chat" onPress={handleNewChat} />
-                  <GlassRoundButton symbol="clock" label="Cronologia chat" onPress={handleOpenHistory} />
+                  <TourTargetView targetId="assistant-new">
+                    <GlassRoundButton symbol="square.and.pencil" label="Nuova chat" onPress={handleNewChat} />
+                  </TourTargetView>
+                  <TourTargetView targetId="assistant-history">
+                    <GlassRoundButton symbol="clock" label="Cronologia chat" onPress={handleOpenHistory} />
+                  </TourTargetView>
+                  <GlassRoundButton
+                    symbol="questionmark.circle"
+                    label="Rivedi la guida dell'assistente"
+                    onPress={() => restartTour("assistant")}
+                  />
                 </>
               )}
               <GlassRoundButton symbol="xmark" label="Chiudi" onPress={handleClose} />
+            </View>
+
             </View>
 
             {/* Tab */}
@@ -517,6 +581,7 @@ export default function SupportWidget() {
                 riquadro del segmented control. */}
             <Animated.View key={activeTab} entering={FadeIn.duration(180)} style={{ flex: 1 }}>
               {activeTab === "ai" ? (
+                <TourTargetView targetId="assistant-chat" style={{ flex: 1 }}>
                 <ChatTab
                   messages={chatMessages}
                   input={chatInput}
@@ -529,6 +594,7 @@ export default function SupportWidget() {
                   scrollRef={scrollRef}
                   inputRef={chatInputRef}
                 />
+                </TourTargetView>
               ) : (
                 <ContactTab
                   requestType={requestType}

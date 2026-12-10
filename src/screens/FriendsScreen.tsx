@@ -8,10 +8,14 @@ import { fetchFriendRequests, fetchFriends, removeFriend, type Friend } from "..
 import BubbleModal from "../components/BubbleModal";
 import { DialogButtons, DialogCard, DialogTitle } from "../components/Dialog";
 import PaperBackdrop from "../components/PaperBackdrop";
+import TabBarFade from "../components/TabBarFade";
 import PersonRow, { EmptyNote } from "../components/PersonRow";
 import RoundAction from "../components/RoundAction";
 import { useAlert } from "../context/AlertContext";
 import { useTheme } from "../context/ThemeContext";
+import { useTour } from "../context/TourContext";
+import TourTargetView from "../components/TourTargetView";
+import { useTourOnFocus } from "../hooks/useTourOnFocus";
 import { FONT } from "../design/tokens";
 import type { RootStackParamList } from "../navigation/types";
 import { getAppCache, setAppCache } from "../services/storage";
@@ -23,6 +27,8 @@ type Props = NativeStackScreenProps<RootStackParamList, "Friends">;
 export default function FriendsScreen({ navigation }: Props) {
   const { tokens: t } = useTheme();
   const { showAlert } = useAlert();
+  const { restartTour, resetAllTours } = useTour();
+  useTourOnFocus("friends");
 
   const [friends, setFriends] = useState<Friend[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,8 +107,33 @@ export default function FriendsScreen({ navigation }: Props) {
           accessibilityLabel: "Trova utenti",
           onPress: () => navigation.navigate("FindUsers"),
         },
+        {
+          type: "menu",
+          label: "Altro",
+          icon: { type: "sfSymbol", name: "ellipsis" },
+          menu: {
+            items: [
+              {
+                type: "action",
+                label: "Rivedi la guida di questa pagina",
+                icon: { type: "sfSymbol", name: "questionmark.circle" },
+                onPress: () => setTimeout(() => restartTour("friends"), 250),
+              },
+              {
+                type: "action",
+                label: "Azzera tutte le guide",
+                icon: { type: "sfSymbol", name: "arrow.counterclockwise" },
+                onPress: () => {
+                  resetAllTours();
+                  showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                },
+              },
+            ],
+          },
+        },
       ],
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigation, pending]);
 
   const handleRemove = async (id: number) => {
@@ -157,13 +188,13 @@ export default function FriendsScreen({ navigation }: Props) {
           <EmptyNote>Non hai ancora nessun amico</EmptyNote>
         ) : (
           <View style={{ gap: 10 }}>
-            {friends.map((friend) => {
+            {friends.map((friend, idx) => {
               const person = friend.user ?? friend.friend;
               const displayName =
                 person?.full_name || friend.full_name || person?.username || friend.username || "Utente";
               return (
+                <TourTargetView key={friend.id} targetId="friends-first-row" enabled={idx === 0}>
                 <PersonRow
-                  key={friend.id}
                   name={displayName}
                   username={person?.username || friend.username}
                   picture={person?.profile_picture ?? friend.profile_picture}
@@ -175,11 +206,13 @@ export default function FriendsScreen({ navigation }: Props) {
                     onPress={() => setRemoveConfirmId(friend.id)}
                   />
                 </PersonRow>
+                </TourTargetView>
               );
             })}
           </View>
         )}
       </ScrollView>
+      <TabBarFade />
 
 
       <BubbleModal

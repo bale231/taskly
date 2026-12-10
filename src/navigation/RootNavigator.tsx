@@ -2,7 +2,6 @@ import { DarkTheme, DefaultTheme, getStateFromPath, NavigationContainer, type Li
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { useState } from "react";
 import * as Linking from "expo-linking";
-import * as SplashScreen from "expo-splash-screen";
 import FindUsersScreen from "../screens/FindUsersScreen";
 import ForgotPasswordScreen from "../screens/ForgotPasswordScreen";
 import FriendRequestsScreen from "../screens/FriendRequestsScreen";
@@ -14,6 +13,7 @@ import { useHeaderOptions } from "./headerOptions";
 import TabsNavigator from "./TabsNavigator";
 import { useTheme } from "../context/ThemeContext";
 import { navigationRef } from "./navigationRef";
+import { markLaunchReady } from "../services/launchGate";
 import { getAccessToken } from "../services/storage";
 import type { RootStackParamList } from "./types";
 
@@ -95,8 +95,8 @@ export default function RootNavigator() {
       theme={navTheme}
       linking={linking}
       onReady={() => {
-        // La prima schermata è montata: ora si può togliere lo splash nativo.
-        requestAnimationFrame(() => SplashScreen.hideAsync().catch(() => {}));
+        // La prima schermata è montata: l'animazione di avvio può dissolversi.
+        markLaunchReady();
       }}
     >
       <Stack.Navigator
