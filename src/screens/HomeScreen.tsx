@@ -152,7 +152,7 @@ export default function HomeScreen({ navigation, route }: Props) {
   // non è mai un numero a caso di placeholder scollegato dal contenuto reale.
   const [skeletonCount, setSkeletonCount] = useState(() => getLastListsCount() ?? 3);
   const { showAlert } = useAlert();
-  const { startTour, restartTour, resetAllTours, rehydrated: toursRehydrated } = useTour();
+  const { startTour, restartTour, resetAllTours, skipAllTours, rehydrated: toursRehydrated } = useTour();
   useTourOnFocus((route.params as { archived?: boolean } | undefined)?.archived === true ? "archive" : "home", 1100);
   const categoryPickerTarget = useTourTarget("category-picker-button");
 
@@ -1050,6 +1050,15 @@ export default function HomeScreen({ navigation, route }: Props) {
                 onPress: () => {
                   resetAllTours();
                   showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                },
+              },
+              {
+                type: "action",
+                label: "Salta tutte le guide",
+                icon: { type: "sfSymbol", name: "forward.end" },
+                onPress: () => {
+                  skipAllTours();
+                  showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
                 },
               },
             ],

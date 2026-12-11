@@ -1,6 +1,7 @@
 import { SymbolView } from "expo-symbols";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import BubbleModal from "./BubbleModal";
+import Skeleton from "./Skeleton";
 import { GlassCircle, SheetCard, SheetSub, SheetTitle } from "./Sheet";
 import { useTheme } from "../context/ThemeContext";
 import { FONT, listPalette } from "../design/tokens";
@@ -13,6 +14,8 @@ interface MoveTodoModalProps {
   currentListName: string;
   allLists: { id: number; name: string; color: string }[];
   onMove: (newListId: number) => void;
+  /** True finché le liste di destinazione non sono arrivate: mostra skeleton. */
+  loading?: boolean;
 }
 
 /** Sposta ToDo: sheet di vetro a tessere colorate, un tap sulla lista di
@@ -25,6 +28,7 @@ export default function MoveTodoModal({
   currentListName,
   allLists,
   onMove,
+  loading = false,
 }: MoveTodoModalProps) {
   const { tokens: t } = useTheme();
   const availableLists = allLists.filter((list) => list.id !== currentListId);
@@ -50,7 +54,11 @@ export default function MoveTodoModal({
           <View style={{ gap: 10 }}>
             {/* Lista attuale: attenuata, non toccabile */}
             <MoveTile name={currentListName} color={currentColor} meta="Lista attuale" current />
-            {availableLists.length === 0 ? (
+            {loading && availableLists.length === 0 ? (
+              [0, 1, 2].map((i) => (
+                <Skeleton key={i} style={{ height: 60, borderRadius: 22, opacity: 1 - i * 0.22 }} />
+              ))
+            ) : availableLists.length === 0 ? (
               <Text style={{ fontFamily: FONT.bold, fontSize: 15, color: t.sub, textAlign: "center", paddingVertical: 16 }}>
                 Nessun&apos;altra lista disponibile
               </Text>

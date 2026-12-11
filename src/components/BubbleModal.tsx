@@ -1,6 +1,6 @@
 import { BlurView } from "expo-blur";
 import { createContext, useEffect, useState } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View, type ModalProps, type ViewStyle } from "react-native";
+import { Dimensions, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View, type ModalProps, type ViewStyle } from "react-native";
 import Animated, {
   Easing,
   runOnJS,
@@ -80,16 +80,26 @@ export default function BubbleModal({
       setShouldRender(true);
       overlayOpacity.value = withTiming(1, { duration: 320, easing: Easing.out(Easing.cubic) });
       if (variant === "bottom") {
+        // Dopo l'uscita la card è fuori schermo: si riparte dalla posizione
+        // d'ingresso di sempre (80pt sotto), non da fuori schermo.
+        translateY.value = 80;
         translateY.value = withSpring(0, { damping: 16, stiffness: 200, mass: 0.7 });
       } else {
         scale.value = withSpring(1, { damping: 14, stiffness: 180, mass: 0.7 });
       }
     } else {
-      overlayOpacity.value = withTiming(0, { duration: 200, easing: Easing.inOut(Easing.quad) }, (finished) => {
+      // Sheet in basso: la card esce davvero dallo schermo (non solo di 80pt,
+      // poi scompariva di colpo allo smontaggio) e con la stessa durata del
+      // blur, così sfondo e card se ne vanno insieme.
+      const outMs = variant === "bottom" ? 280 : 200;
+      overlayOpacity.value = withTiming(0, { duration: outMs, easing: Easing.inOut(Easing.quad) }, (finished) => {
         if (finished) runOnJS(setShouldRender)(false);
       });
       if (variant === "bottom") {
-        translateY.value = withTiming(80, { duration: 200 });
+        translateY.value = withTiming(Dimensions.get("window").height, {
+          duration: outMs,
+          easing: Easing.in(Easing.cubic),
+        });
       } else {
         scale.value = withTiming(0.94, { duration: 200, easing: Easing.inOut(Easing.quad) });
         contentOpacity.value = withTiming(0, { duration: 200, easing: Easing.inOut(Easing.quad) });

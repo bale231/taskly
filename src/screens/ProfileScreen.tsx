@@ -128,7 +128,7 @@ export default function ProfileScreen({ navigation }: Props) {
   const { theme, setTheme, tokens: t } = useTheme();
   const isDark = theme === "dark";
   const { showAlert } = useAlert();
-  const { resetAllTours, restartTour } = useTour();
+  const { resetAllTours, skipAllTours, restartTour } = useTour();
   useTourOnFocus("profile");
   const [user, setUser] = useState<ProfileUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -372,6 +372,15 @@ export default function ProfileScreen({ navigation }: Props) {
                   showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
                 },
               },
+              {
+                type: "action",
+                label: "Salta tutte le guide",
+                icon: { type: "sfSymbol", name: "forward.end" },
+                onPress: () => {
+                  skipAllTours();
+                  showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+                },
+              },
             ],
           },
         },
@@ -510,6 +519,17 @@ export default function ProfileScreen({ navigation }: Props) {
             disabled={sendingVerification}
             trailing={sendingVerification ? <ActivityIndicator size="small" color={t.sub} /> : undefined}
             chevron={!sendingVerification}
+          />
+          <Sep />
+          <Row
+            icon="forward.end"
+            color="#A86A00"
+            text="Salta tutte le guide"
+            chevron
+            onPress={() => {
+              skipAllTours();
+              showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+            }}
           />
           <Sep />
           <TourTargetView targetId="profile-guides">

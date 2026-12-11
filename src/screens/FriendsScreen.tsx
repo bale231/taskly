@@ -27,7 +27,7 @@ type Props = NativeStackScreenProps<RootStackParamList, "Friends">;
 export default function FriendsScreen({ navigation }: Props) {
   const { tokens: t } = useTheme();
   const { showAlert } = useAlert();
-  const { restartTour, resetAllTours } = useTour();
+  const { restartTour, resetAllTours, skipAllTours } = useTour();
   useTourOnFocus("friends");
 
   const [friends, setFriends] = useState<Friend[]>([]);
@@ -126,6 +126,15 @@ export default function FriendsScreen({ navigation }: Props) {
                 onPress: () => {
                   resetAllTours();
                   showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                },
+              },
+              {
+                type: "action",
+                label: "Salta tutte le guide",
+                icon: { type: "sfSymbol", name: "forward.end" },
+                onPress: () => {
+                  skipAllTours();
+                  showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
                 },
               },
             ],

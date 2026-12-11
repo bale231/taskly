@@ -4,7 +4,6 @@ import { type LayoutChangeEvent, StyleSheet, View } from "react-native";
 import Animated, {
   Easing,
   runOnJS,
-  useAnimatedProps,
   useAnimatedStyle,
   useFrameCallback,
   useSharedValue,
@@ -13,12 +12,18 @@ import Animated, {
 import Svg, { Rect } from "react-native-svg";
 import { justToggledImportant } from "../services/importantOverrides";
 
-const AnimatedRect = Animated.createAnimatedComponent(Rect);
-
 export const IMPORTANT_COLOR = "#F2603A";
 
 /** Durata di un battito completo (sale e scende). */
 const PULSE_MS = 2200;
+
+/** Fase del battito dall'orologio assoluto: tutti i bordi battono insieme e un
+ * bordo appena montato (rientro in schermata, lista ricaricata) parte già a
+ * metà del battito invece di ripartire da spento come se fosse appena applicato. */
+function breathNow(): number {
+  "worklet";
+  return 0.5 - 0.5 * Math.cos(((Date.now() % PULSE_MS) / PULSE_MS) * 2 * Math.PI);
+}
 
 /**
  * Bordo "importante": un battito leggero e continuo — il filo corallo e un
@@ -68,16 +73,15 @@ export default function ImportantBorder({
     };
   }, [active, fade]);
   const fadeStyle = useAnimatedStyle(() => ({ opacity: fade.value }));
-  const breath = useSharedValue(0);
+  const breath = useSharedValue(breathNow());
 
   // Orologio a fotogrammi: il battito è calcolato dal tempo, quindi non
   // finisce mai (niente ripetizioni che si possono fermare o saltare). Gira
   // solo mentre il bordo è davvero montato: nelle liste da 100+ ToDo quasi
   // tutte le righe non sono importanti.
-  const clock = useFrameCallback((info) => {
+  const clock = useFrameCallback(() => {
     "worklet";
-    const ms = info.timeSinceFirstFrame ?? 0;
-    breath.value = 0.5 - 0.5 * Math.cos((ms / PULSE_MS) * 2 * Math.PI);
+    breath.value = breathNow();
   }, false);
   useEffect(() => {
     clock.setActive(mounted);
@@ -91,8 +95,10 @@ export default function ImportantBorder({
   const rh = Math.max(0, h - inset * 2);
   const r = Math.max(0, radius - inset);
 
-  const ringProps = useAnimatedProps(() => ({ strokeOpacity: 0.4 + breath.value * 0.55 }));
-  const glowProps = useAnimatedProps(() => ({ strokeOpacity: breath.value * 0.28 }));
+  // Solo opacità di View: si aggiorna sul thread nativo senza ricostruire nulla
+  // (le animatedProps dell'SVG a ogni fotogramma rallentavano tutta l'app).
+  const ringStyle = useAnimatedStyle(() => ({ opacity: 0.4 + breath.value * 0.55 }));
+  const glowStyle = useAnimatedStyle(() => ({ opacity: breath.value * 0.28 }));
   const tintStyle = useAnimatedStyle(() => ({ opacity: 0.55 + breath.value * 0.45 }));
 
   const onLayout = (e: LayoutChangeEvent) => {
@@ -122,34 +128,20 @@ export default function ImportantBorder({
         />
       </View>
       {size ? (
-        <Svg width={w} height={h} style={StyleSheet.absoluteFill}>
-          {/* filo corallo che pulsa */}
-          <AnimatedRect
-            x={inset}
-            y={inset}
-            width={rw}
-            height={rh}
-            rx={r}
-            ry={r}
-            fill="none"
-            stroke={IMPORTANT_COLOR}
-            strokeWidth={2.4}
-            animatedProps={ringProps}
-          />
+        <>
           {/* alone che pulsa */}
-          <AnimatedRect
-            x={inset}
-            y={inset}
-            width={rw}
-            height={rh}
-            rx={r}
-            ry={r}
-            fill="none"
-            stroke={dark ? "#FF9A7A" : "#FF8A66"}
-            strokeWidth={9}
-            animatedProps={glowProps}
-          />
-        </Svg>
+          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, glowStyle]}>
+            <Svg width={w} height={h}>
+              <Rect x={inset} y={inset} width={rw} height={rh} rx={r} ry={r} fill="none" stroke={dark ? "#FF9A7A" : "#FF8A66"} strokeWidth={9} />
+            </Svg>
+          </Animated.View>
+          {/* filo corallo che pulsa */}
+          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, ringStyle]}>
+            <Svg width={w} height={h}>
+              <Rect x={inset} y={inset} width={rw} height={rh} rx={r} ry={r} fill="none" stroke={IMPORTANT_COLOR} strokeWidth={2.4} />
+            </Svg>
+          </Animated.View>
+        </>
       ) : null}
     </Animated.View>
   );

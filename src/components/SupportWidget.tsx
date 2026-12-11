@@ -68,9 +68,9 @@ import {
 } from "../services/geminiLive";
 import { getAnyAppCache } from "../services/storage";
 import GlassSurface from "./GlassSurface";
-import PaperBackdrop from "./PaperBackdrop";
 import { Button as NativeButton, Host, Menu } from "@expo/ui/swift-ui";
 import { buttonBorderShape, buttonStyle, controlSize, labelStyle } from "@expo/ui/swift-ui/modifiers";
+import PaperBackdrop from "./PaperBackdrop";
 import AssistantActionCard, { ACTION_UNDO_MS, type ActionCardState } from "./AssistantActionCard";
 import { needsConfirm, runActions } from "../services/aiActions";
 import { navigationRef } from "../navigation/navigationRef";
@@ -288,6 +288,8 @@ export default function SupportWidget() {
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [showVoices, setShowVoices] = useState(false);
+  // Cambia a ogni apertura dell'assistente: ricrea il menu nativo da zero.
+  const [menuKey, setMenuKey] = useState(0);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
@@ -313,6 +315,7 @@ export default function SupportWidget() {
 
   useEffect(() => {
     if (isOpen) {
+      setMenuKey((k) => k + 1);
       setShouldRender(true);
       setUsername(getAnyAppCache<{ username?: string }>("profile")?.username ?? null);
       translateY.value = windowH;
@@ -1018,30 +1021,34 @@ export default function SupportWidget() {
                 )}
               </View>
               <TourTargetView targetId="assistant-menu">
-                {/* Menu nativo che si apre con un tocco (ContextMenu serviva la pressione lunga). */}
-                <Host matchContents colorScheme={t.dark ? "dark" : "light"}>
-                  <Menu
-                    label="Menu"
-                    systemImage="ellipsis"
-                    modifiers={[labelStyle("iconOnly"), buttonStyle("glass"), buttonBorderShape("circle"), controlSize("large")]}
-                  >
-                    {activeTab === "ai" ? (
-                      <>
-                        <NativeButton label="Nuova chat" systemImage="square.and.pencil" onPress={() => handleNewChat()} />
-                        <NativeButton label="Cronologia" systemImage="clock" onPress={() => handleOpenHistory()} />
-                        <NativeButton label={`Voce: ${getLiveVoice()}`} systemImage="waveform" onPress={() => setShowVoices(true)} />
-                        <NativeButton
-                          label="Rivedi la guida"
-                          systemImage="questionmark.circle"
-                          onPress={() => setTimeout(() => restartTour("assistant"), 180)}
-                        />
-                        <NativeButton label="Contattaci" systemImage="envelope" onPress={() => setActiveTab("contact")} />
-                      </>
-                    ) : (
-                      <NativeButton label="Torna all'assistente" systemImage="sparkles" onPress={() => setActiveTab("ai")} />
-                    )}
-                  </Menu>
-                </Host>
+                {/* Menu nativo con un tocco. Il riquadro è di misura fissa (44×44):
+                    se il componente nativo si misura in ritardo, il pulsante non
+                    si sposta e resta cliccabile. `key`: si ricrea a ogni apertura. */}
+                <View style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+                  <Host key={`menu-${menuKey}`} matchContents colorScheme={t.dark ? "dark" : "light"}>
+                    <Menu
+                      label="Menu"
+                      systemImage="ellipsis"
+                      modifiers={[labelStyle("iconOnly"), buttonStyle("glass"), buttonBorderShape("circle"), controlSize("large")]}
+                    >
+                      {activeTab === "ai" ? (
+                        <>
+                          <NativeButton label="Nuova chat" systemImage="square.and.pencil" onPress={() => handleNewChat()} />
+                          <NativeButton label="Cronologia" systemImage="clock" onPress={() => handleOpenHistory()} />
+                          <NativeButton label={`Voce: ${getLiveVoice()}`} systemImage="waveform" onPress={() => setShowVoices(true)} />
+                          <NativeButton
+                            label="Rivedi la guida"
+                            systemImage="questionmark.circle"
+                            onPress={() => setTimeout(() => restartTour("assistant"), 180)}
+                          />
+                          <NativeButton label="Contattaci" systemImage="envelope" onPress={() => setActiveTab("contact")} />
+                        </>
+                      ) : (
+                        <NativeButton label="Torna all'assistente" systemImage="sparkles" onPress={() => setActiveTab("ai")} />
+                      )}
+                    </Menu>
+                  </Host>
+                </View>
               </TourTargetView>
               <GlassRoundButton symbol="xmark" label="Chiudi" size={44} onPress={handleClose} />
             </View>
@@ -1114,6 +1121,7 @@ export default function SupportWidget() {
             ) : null}
 
             {showVoices && <VoicePanel onClose={() => setShowVoices(false)} />}
+
 
             {showHistory && (
               <HistoryPanel

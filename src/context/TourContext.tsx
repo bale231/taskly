@@ -57,6 +57,9 @@ interface TourContextType {
   /** Azzera tutti i tour completati/saltati, così ripartiranno al prossimo
    * evento utile (bottone "Azzera tutorial" in Profilo). */
   resetAllTours: () => Promise<void>;
+  /** Segna tutte le guide come già viste: non ne apparirà più nessuna
+   * (restano rivedibili a mano dal menù ⋯ di ogni pagina). */
+  skipAllTours: () => void;
 }
 
 const TourContext = createContext<TourContextType | undefined>(undefined);
@@ -173,6 +176,13 @@ export function TourProvider({ children }: { children: ReactNode }) {
     kv.remove(STORAGE_KEY);
   }, []);
 
+  const skipAllTours = useCallback(() => {
+    setCompletedTours(new Set(Object.keys(TOURS) as TourId[]));
+    setActiveTourId(null);
+    setActiveStepIndex(0);
+    setActiveRect(null);
+  }, []);
+
   return (
     <TourContext.Provider
       value={{
@@ -188,6 +198,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
         skipTour,
         reportTargetRect,
         resetAllTours,
+        skipAllTours,
       }}
     >
       {children}

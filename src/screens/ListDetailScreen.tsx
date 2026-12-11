@@ -89,6 +89,8 @@ import {
   playTodoUncompleteFeedback,
 } from "../services/feedback";
 import {
+  getCachedUsername,
+  getHomeCache,
   getListTodosCache,
   getListTodosCacheSync,
   setListTodosCache,
@@ -641,7 +643,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   const barBottom = Platform.OS === "ios" ? 12 : insets.bottom + 12;
   const { tokens: t } = useTheme();
   const { showAlert } = useAlert();
-  const { startTour, restartTour, resetAllTours } = useTour();
+  const { startTour, restartTour, resetAllTours, skipAllTours } = useTour();
   const todoInputTarget = useTourTarget("todo-input-field");
   const todoAddTarget = useTourTarget("todo-add-button");
 
@@ -758,7 +760,16 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   // Modale sposta
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [todoToMove, setTodoToMove] = useState<Todo | null>(null);
-  const [allLists, setAllLists] = useState<{ id: number; name: string; color: string }[]>([]);
+  // Le liste di destinazione dello "Sposta" partono subito dalla cache della
+  // Home (già in memoria): il modale si apre con l'elenco pronto, e la fetch
+  // di loadAllLists lo aggiorna in silenzio. Se la cache manca, il modale
+  // mostra gli skeleton finché non arriva la risposta.
+  const [allLists, setAllLists] = useState<{ id: number; name: string; color: string }[]>(() => {
+    const u = getCachedUsername();
+    const cached = u ? getHomeCache<{ id: number; name: string; color: string }[]>("lists", u) : null;
+    return Array.isArray(cached) ? cached.map((l) => ({ id: l.id, name: l.name, color: l.color })) : [];
+  });
+  const [allListsLoading, setAllListsLoading] = useState(false);
   // Modale sposta multiplo, per l'azione bulk dal selettore in edit mode.
   const [showBulkMoveModal, setShowBulkMoveModal] = useState(false);
 
@@ -831,12 +842,15 @@ export default function ListDetailScreen({ route, navigation }: Props) {
    * Home l'ha già richiesta).
    */
   const loadAllLists = useCallback(async () => {
+    setAllListsLoading(true);
     try {
       const lists = await fetchAllLists();
       if (Array.isArray(lists)) setAllLists(lists);
     } catch (err) {
       console.error("Errore caricamento liste per lo spostamento:", err);
       showAlert("error", "Impossibile caricare le altre liste.");
+    } finally {
+      setAllListsLoading(false);
     }
   }, [showAlert]);
 
@@ -1438,6 +1452,15 @@ export default function ListDetailScreen({ route, navigation }: Props) {
                       showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
                     },
                   },
+                  {
+                    type: "action" as const,
+                    label: "Salta tutte le guide",
+                    icon: { type: "sfSymbol" as const, name: "forward.end" as const },
+                    onPress: () => {
+                      skipAllTours();
+                      showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+                    },
+                  },
                 ],
               },
             },
@@ -1848,6 +1871,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         currentListId={listId}
         currentListName={listName}
         allLists={allLists}
+        loading={allListsLoading && allLists.filter((l) => l.id !== listId).length === 0}
         onMove={handleMoveTodo}
       />
 
@@ -1858,6 +1882,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         currentListId={listId}
         currentListName={listName}
         allLists={allLists}
+        loading={allListsLoading && allLists.filter((l) => l.id !== listId).length === 0}
         onMove={handleBulkMove}
       />
 

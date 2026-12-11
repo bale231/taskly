@@ -211,22 +211,21 @@ function TourContent() {
     height: Math.max(0, hh.value * hOn.value),
     rx: Math.min(26, Math.min(hw.value, hh.value) / 2),
   }));
-  const ringStyle = useAnimatedStyle(() => ({
-    opacity: hOn.value,
+  // Posizione e misura cambiano solo quando l'evidenziazione si sposta; il
+  // battito dell'anello usa invece solo opacità e scala (nessun ricalcolo del
+  // layout a ogni fotogramma, che portava l'app sotto i 20 fps).
+  const holeBox = useAnimatedStyle(() => ({
     left: hx.value,
     top: hy.value,
     width: hw.value,
     height: hh.value,
-    borderRadius: Math.min(26, Math.min(hw.value, hh.value) / 2),
+  }));
+  const ringStyle = useAnimatedStyle(() => ({
+    opacity: hOn.value,
     transform: [{ scale: 1 + pulse.value * 0.035 }],
   }));
   const pingStyle = useAnimatedStyle(() => ({
     opacity: hOn.value * (1 - ping.value) * 0.8,
-    left: hx.value,
-    top: hy.value,
-    width: hw.value,
-    height: hh.value,
-    borderRadius: Math.min(26, Math.min(hw.value, hh.value) / 2),
     transform: [{ scale: 1 + ping.value * 0.22 }],
   }));
   const cardStyle = useAnimatedStyle(() => ({ transform: [{ translateY: cardY.value }] }));
@@ -279,12 +278,14 @@ function TourContent() {
           </Mask>
           <Rect x={0} y={0} width={width} height={height} fill={VEIL} mask="url(#tourMask)" />
         </Svg>
-        <Animated.View
-          style={[{ position: "absolute", borderWidth: 2, borderColor: "rgba(255,255,255,0.9)" }, pingStyle]}
-        />
-        <Animated.View
-          style={[{ position: "absolute", borderWidth: 3, borderColor: "rgba(255,255,255,0.95)" }, ringStyle]}
-        />
+        <Animated.View pointerEvents="none" style={[{ position: "absolute" }, holeBox]}>
+          <Animated.View
+            style={[StyleSheet.absoluteFill, { borderWidth: 2, borderColor: "rgba(255,255,255,0.9)", borderRadius: 26 }, pingStyle]}
+          />
+          <Animated.View
+            style={[StyleSheet.absoluteFill, { borderWidth: 3, borderColor: "rgba(255,255,255,0.95)", borderRadius: 26 }, ringStyle]}
+          />
+        </Animated.View>
       </Animated.View>
 
       <Animated.View
