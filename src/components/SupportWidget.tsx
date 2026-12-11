@@ -29,6 +29,8 @@ import Animated, {
   FadeOutLeft,
   FadeOutRight,
   runOnJS,
+  SlideInDown,
+  SlideOutDown,
   type SharedValue,
   useAnimatedStyle,
   useSharedValue,
@@ -55,7 +57,15 @@ import { useTour } from "../context/TourContext";
 import TourTargetView from "./TourTargetView";
 import { FONT, type Tokens } from "../design/tokens";
 import { onOpenSupport } from "../services/supportBus";
-import { ensureMicPermission, startLiveSession, type LiveHandle } from "../services/geminiLive";
+import {
+  ensureMicPermission,
+  getLiveVoice,
+  LIVE_VOICES,
+  previewVoice,
+  setLiveVoice,
+  startLiveSession,
+  type LiveHandle,
+} from "../services/geminiLive";
 import { getAnyAppCache } from "../services/storage";
 import GlassSurface from "./GlassSurface";
 import PaperBackdrop from "./PaperBackdrop";
@@ -277,6 +287,7 @@ export default function SupportWidget() {
   // ogni scambio. Resta null per chi non ha fatto accesso.
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [showVoices, setShowVoices] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
@@ -1018,6 +1029,7 @@ export default function SupportWidget() {
                       <>
                         <NativeButton label="Nuova chat" systemImage="square.and.pencil" onPress={() => handleNewChat()} />
                         <NativeButton label="Cronologia" systemImage="clock" onPress={() => handleOpenHistory()} />
+                        <NativeButton label={`Voce: ${getLiveVoice()}`} systemImage="waveform" onPress={() => setShowVoices(true)} />
                         <NativeButton
                           label="Rivedi la guida"
                           systemImage="questionmark.circle"
@@ -1101,6 +1113,8 @@ export default function SupportWidget() {
               />
             ) : null}
 
+            {showVoices && <VoicePanel onClose={() => setShowVoices(false)} />}
+
             {showHistory && (
               <HistoryPanel
                 conversations={conversations}
@@ -1162,6 +1176,133 @@ function GlassRoundButton({
  * pannello (sotto l'intestazione) invece di comparire di lato: lo spazio è
  * poco e una lista affiancata renderebbe illeggibili titoli e chat.
  */
+/** Scelta della voce della conversazione a voce, con anteprima. */
+function VoicePanel({ onClose }: { onClose: () => void }) {
+  const { tokens: t } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [selected, setSelected] = useState(getLiveVoice());
+  const [loading, setLoading] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<string | null>(null);
+  const stopRef = useRef<(() => void) | null>(null);
+  const reqId = useRef(0);
+
+  useEffect(
+    () => () => {
+      reqId.current++;
+      stopRef.current?.();
+    },
+    []
+  );
+
+  const choose = (name: string) => {
+    if (name === selected) return;
+    setSelected(name);
+    setLiveVoice(name);
+    Haptics.selectionAsync().catch(() => {});
+  };
+
+  const play = async (name: string) => {
+    choose(name);
+    const wasActive = playing === name || loading === name;
+    reqId.current++;
+    stopRef.current?.();
+    stopRef.current = null;
+    setPlaying(null);
+    setLoading(null);
+    if (wasActive) return; // secondo tocco = ferma
+    const id = reqId.current;
+    setLoading(name);
+    try {
+      const stop = await previewVoice(name, (on) => {
+        if (id !== reqId.current) return;
+        if (on) {
+          setLoading(null);
+          setPlaying(name);
+        } else {
+          setPlaying(null);
+          setLoading(null);
+        }
+      });
+      if (id !== reqId.current) {
+        stop();
+        return;
+      }
+      stopRef.current = stop;
+    } catch (e) {
+      if (id !== reqId.current) return;
+      setLoading(null);
+      Alert.alert("Anteprima non disponibile", e instanceof Error ? e.message.slice(0, 200) : "Riprova tra un attimo.");
+    }
+  };
+
+  return (
+    <View style={[StyleSheet.absoluteFill, { zIndex: 30 }]}>
+      <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(160)} style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.45)" }]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Chiudi" />
+      </Animated.View>
+      <Animated.View
+        entering={SlideInDown.duration(320).easing(Easing.out(Easing.cubic))}
+        exiting={SlideOutDown.duration(220)}
+        style={{
+          position: "absolute",
+          left: 0,
+          right: 0,
+          bottom: 0,
+          borderTopLeftRadius: 32,
+          borderTopRightRadius: 32,
+          backgroundColor: t.bg,
+          paddingTop: 10,
+          paddingBottom: insets.bottom + 12,
+          paddingHorizontal: 16,
+        }}
+      >
+        <View style={{ alignSelf: "center", width: 40, height: 5, borderRadius: 3, backgroundColor: t.sub + "55" }} />
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 14 }}>
+          <Text style={{ fontFamily: FONT.black, fontSize: 21, letterSpacing: -0.3, color: t.ink }}>Voce dell'assistente</Text>
+          <GlassRoundButton symbol="xmark" label="Chiudi" size={36} onPress={onClose} />
+        </View>
+        <Text style={{ fontFamily: FONT.semibold, fontSize: 13, color: t.sub, marginTop: 4, marginBottom: 10 }}>
+          Vale per la conversazione a voce. Tocca ▶ per sentirne un'anteprima.
+        </Text>
+        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 4 }} showsVerticalScrollIndicator={false}>
+          {LIVE_VOICES.map((v) => {
+            const sel = v.name === selected;
+            const busy = loading === v.name;
+            const on = playing === v.name;
+            return (
+              <View
+                key={v.name}
+                style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 8, borderRadius: 18, backgroundColor: sel ? softBg(t) : "transparent" }}
+              >
+                <Pressable
+                  onPress={() => play(v.name)}
+                  accessibilityLabel={on || busy ? `Ferma l'anteprima di ${v.name}` : `Ascolta ${v.name}`}
+                  style={{ width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: sel ? t.ink : t.sub }}
+                >
+                  {busy ? (
+                    <ActivityIndicator color={t.bg} />
+                  ) : (
+                    <SymbolView name={on ? "stop.fill" : "play.fill"} size={16} weight="bold" tintColor={t.bg} />
+                  )}
+                </Pressable>
+                <Pressable onPress={() => choose(v.name)} style={{ flex: 1, paddingVertical: 4 }}>
+                  <Text style={{ fontFamily: FONT.extrabold, fontSize: 16, color: t.ink }}>{v.name}</Text>
+                  <Text style={{ fontFamily: FONT.semibold, fontSize: 13, color: t.sub }}>{v.trait}</Text>
+                </Pressable>
+                {sel ? (
+                  <View style={{ width: 26, height: 26, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: t.ink }}>
+                    <SymbolView name="checkmark" size={13} weight="bold" tintColor={t.bg} />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </ScrollView>
+      </Animated.View>
+    </View>
+  );
+}
+
 function HistoryPanel({
   conversations,
   isLoading,

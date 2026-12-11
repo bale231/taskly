@@ -27,8 +27,8 @@ type Events = {
 
 declare class GeminiLiveModule extends NativeModule<Events> {
   requestMicrophone(): Promise<boolean>;
-  /** Apre il WebSocket, manda `setupJson` e, a setup completato, avvia audio. */
-  start(url: string, setupJson: string): void;
+  /** Apre il WebSocket, manda `setupJson` e, a setup completato, avvia audio. `listen` false = solo riproduzione (anteprima voce). */
+  start(url: string, setupJson: string, listen: boolean): void;
   /** Invia un messaggio JSON già pronto (es. toolResponse). */
   sendJSON(json: string): void;
   /** Zittisce subito l'assistente (tocco sulla sfera). */

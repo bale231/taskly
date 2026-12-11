@@ -94,25 +94,47 @@ function Nebula({ drive, energy, clock }: { drive: SharedValue<number>; energy: 
       <Animated.View pointerEvents="none" style={[{ position: "absolute", width: glowSize, height: glowSize }, glow]}>
         <Soft id="glow" color="#7C5CFF" size={glowSize} opacity={0.55} />
       </Animated.View>
+      <Animated.View
+        pointerEvents="none"
+        style={[{ position: "absolute", top: ORB + 14, width: ORB * 0.66, height: 18 }, glow]}
+      >
+        <Svg width={ORB * 0.66} height={18}>
+          <Defs>
+            <RadialGradient id="floor" cx="50%" cy="50%" r="50%">
+              <Stop offset="0" stopColor="#7C5CFF" stopOpacity={0.5} />
+              <Stop offset="1" stopColor="#7C5CFF" stopOpacity={0} />
+            </RadialGradient>
+          </Defs>
+          <Rect width={ORB * 0.66} height={18} fill="url(#floor)" />
+        </Svg>
+      </Animated.View>
       <Animated.View style={[{ width: ORB, height: ORB, borderRadius: ORB / 2, overflow: "hidden", backgroundColor: "#150F33" }, body]}>
         {BLOBS.map((cfg) => (
           <Blob key={cfg.id} cfg={cfg} drive={drive} energy={energy} clock={clock} />
         ))}
+        {/* Volume della sfera: bordo che scurisce, luce di rimbalzo in basso e
+            riflesso morbido in alto a sinistra. Niente linee di contorno. */}
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <Svg width={ORB} height={ORB}>
             <Defs>
-              <RadialGradient id="hl" cx="32%" cy="22%" r="48%">
+              <RadialGradient id="edge" gradientUnits="userSpaceOnUse" cx={ORB / 2} cy={ORB / 2} r={ORB * 0.707}>
+                <Stop offset="0.52" stopColor="#080519" stopOpacity={0} />
+                <Stop offset="1" stopColor="#080519" stopOpacity={0.6} />
+              </RadialGradient>
+              <RadialGradient id="bounce" gradientUnits="userSpaceOnUse" cx={ORB * 0.62} cy={ORB * 1.05} r={ORB * 0.58}>
+                <Stop offset="0" stopColor="#6EBEFF" stopOpacity={0.38} />
+                <Stop offset="1" stopColor="#6EBEFF" stopOpacity={0} />
+              </RadialGradient>
+              <RadialGradient id="spec" gradientUnits="userSpaceOnUse" cx={ORB * 0.32} cy={ORB * 0.24} r={ORB * 0.33}>
                 <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.5} />
                 <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0} />
               </RadialGradient>
             </Defs>
-            <Rect width={ORB} height={ORB} fill="url(#hl)" />
+            <Rect width={ORB} height={ORB} fill="url(#edge)" />
+            <Rect width={ORB} height={ORB} fill="url(#bounce)" />
+            <Rect width={ORB} height={ORB} fill="url(#spec)" />
           </Svg>
         </View>
-        <View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFill, { borderRadius: ORB / 2, borderWidth: 1.5, borderColor: "rgba(255,255,255,0.28)" }]}
-        />
       </Animated.View>
     </View>
   );

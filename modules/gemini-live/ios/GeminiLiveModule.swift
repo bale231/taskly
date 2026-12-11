@@ -20,6 +20,8 @@ public class GeminiLiveModule: Module {
   private var ready = false
   private var ended = true
   private var hasEchoCancellation = false
+  /// false = solo ascolto (anteprima di una voce): il microfono resta spento.
+  private var listenMic = true
   private var pending = 0
   private var playGen = 0
   /// Dopo un tocco sulla sfera si scarta l'audio fino a fine turno.
@@ -49,8 +51,8 @@ public class GeminiLiveModule: Module {
         AVAudioSession.sharedInstance().requestRecordPermission { granted in promise.resolve(granted) }
       }
     }
-    Function("start") { (url: String, setup: String) in
-      DispatchQueue.main.async { [weak self] in self?.start(url, setup) }
+    Function("start") { (url: String, setup: String, listen: Bool) in
+      DispatchQueue.main.async { [weak self] in self?.start(url, setup, listen) }
     }
     Function("sendJSON") { (json: String) in
       self.task?.send(.string(json)) { _ in }
@@ -69,7 +71,7 @@ public class GeminiLiveModule: Module {
 
   // MARK: Connessione
 
-  private func start(_ urlString: String, _ setup: String) {
+  private func start(_ urlString: String, _ setup: String, _ listen: Bool) {
     stop()
     guard let url = URL(string: urlString) else {
       sendEvent("onClosed", ["code": -1, "reason": "Indirizzo non valido"])
@@ -79,6 +81,7 @@ public class GeminiLiveModule: Module {
     let g = gen
     ended = false
     ready = false
+    listenMic = listen
     dropAudio = false
     carry = []
     resPos = 0
@@ -245,7 +248,7 @@ public class GeminiLiveModule: Module {
       configObserver = nil
     }
     if let e = engine {
-      e.inputNode.removeTap(onBus: 0)
+      if listenMic { e.inputNode.removeTap(onBus: 0) }
       player?.removeTap(onBus: 0)
       player?.stop()
       if e.isRunning { e.stop() }
@@ -270,9 +273,10 @@ public class GeminiLiveModule: Module {
     }
 
     let eng = AVAudioEngine()
-    let input = eng.inputNode
+    // Solo ascolto: non si tocca nemmeno il nodo del microfono (resterebbe acceso).
+    let input: AVAudioInputNode? = listenMic ? eng.inputNode : nil
     hasEchoCancellation = false
-    if voiceProcessing {
+    if voiceProcessing, let input = input {
       do {
         try input.setVoiceProcessingEnabled(true)
         hasEchoCancellation = true
@@ -287,14 +291,15 @@ public class GeminiLiveModule: Module {
 
     // Senza microfono utilizzabile (es. simulatore) il formato ha frequenza 0
     // e installTap lancia un'eccezione che chiuderebbe l'app.
-    let hw = input.outputFormat(forBus: 0)
-    guard hw.sampleRate > 0, hw.channelCount > 0 else {
-      retryAudio(g, voiceProcessing, announce, "Nessun microfono disponibile")
-      return
-    }
-
-    input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
-      self?.onMic(buffer, g)
+    let hw = input?.outputFormat(forBus: 0) ?? outFormat
+    if let input = input {
+      guard hw.sampleRate > 0, hw.channelCount > 0 else {
+        retryAudio(g, voiceProcessing, announce, "Nessun microfono disponibile")
+        return
+      }
+      input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
+        self?.onMic(buffer, g)
+      }
     }
     pl.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
       self?.reportOut(buffer)
@@ -305,7 +310,7 @@ public class GeminiLiveModule: Module {
       try eng.start()
     } catch {
       NSLog("[GeminiLive] avvio motore fallito: %@", error.localizedDescription)
-      eng.inputNode.removeTap(onBus: 0)
+      input?.removeTap(onBus: 0)
       pl.removeTap(onBus: 0)
       retryAudio(g, voiceProcessing, announce, "Microfono non disponibile")
       return
@@ -336,7 +341,7 @@ public class GeminiLiveModule: Module {
     // Controllo: se dopo 2 secondi dal microfono non è arrivato niente, si riprova senza eco.
     let before = micBuffers
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-      guard let self = self, g == self.gen, !self.ended, self.micBuffers == before else { return }
+      guard let self = self, self.listenMic, g == self.gen, !self.ended, self.micBuffers == before else { return }
       NSLog("[GeminiLive] nessun audio dal microfono dopo 2s (eco=%d)", self.hasEchoCancellation ? 1 : 0)
       if voiceProcessing && self.hasEchoCancellation {
         self.startAudio(g, voiceProcessing: false, announce: false)
@@ -434,8 +439,13 @@ public class GeminiLiveModule: Module {
         guard let self = self, pg == self.playGen else { return }
         self.pending = max(0, self.pending - 1)
         if self.pending == 0 {
-          self.micMuteUntil = CACurrentMediaTime() + 0.5
-          self.sendEvent("onSpeaking", ["speaking": false])
+          // Piccola attesa: tra un pezzo di audio e il successivo può esserci un
+          // vuoto di pochi millisecondi, che non è la fine del discorso.
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self, pg == self.playGen, self.pending == 0 else { return }
+            self.micMuteUntil = CACurrentMediaTime() + 0.5
+            self.sendEvent("onSpeaking", ["speaking": false])
+          }
         }
       }
     }

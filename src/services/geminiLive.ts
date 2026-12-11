@@ -9,6 +9,7 @@
  */
 import { Alert, Linking } from "react-native";
 import LiveModule from "../../modules/gemini-live/src/GeminiLiveModule";
+import { kv } from "./kv";
 import { fetchLiveSession, runLiveTool, type AIAction, type AIChatContext, type LiveSessionInfo } from "../api/aiChat";
 
 const WS_URL =
@@ -35,6 +36,30 @@ export interface LiveCallbacks {
 export interface LiveHandle {
   stop: () => void;
   interrupt: () => void;
+}
+
+/** Voci proposte (nome tecnico di Gemini + com'è, in parole). */
+export const LIVE_VOICES: { name: string; trait: string }[] = [
+  { name: "Kore", trait: "Decisa e chiara" },
+  { name: "Puck", trait: "Vivace e solare" },
+  { name: "Zephyr", trait: "Luminosa" },
+  { name: "Charon", trait: "Posata, informativa" },
+  { name: "Aoede", trait: "Leggera e rilassata" },
+  { name: "Leda", trait: "Giovane" },
+  { name: "Fenrir", trait: "Entusiasta" },
+  { name: "Achernar", trait: "Morbida" },
+  { name: "Sulafat", trait: "Calda" },
+];
+const VOICE_KEY = "assistant.liveVoice";
+const DEFAULT_VOICE = "Kore";
+
+export function getLiveVoice(): string {
+  const v = kv.getString(VOICE_KEY);
+  return v && LIVE_VOICES.some((x) => x.name === v) ? v : DEFAULT_VOICE;
+}
+
+export function setLiveVoice(name: string): void {
+  kv.setString(VOICE_KEY, name);
 }
 
 type Attempt = { model: string; minimal: boolean };
@@ -64,7 +89,7 @@ function buildSetup(info: LiveSessionInfo, att: Attempt): string {
   if (!att.minimal) {
     generationConfig.speechConfig = {
       languageCode: "it-IT",
-      voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } },
+      voiceConfig: { prebuiltVoiceConfig: { voiceName: getLiveVoice() } },
     };
   }
   const setup: Record<string, unknown> = {
@@ -194,7 +219,7 @@ function tryConnect(info: LiveSessionInfo, att: Attempt, cb: LiveCallbacks): Pro
       })
     );
 
-    LiveModule.start(`${WS_URL}?access_token=${encodeURIComponent(info.token)}`, buildSetup(info, att));
+    LiveModule.start(`${WS_URL}?access_token=${encodeURIComponent(info.token)}`, buildSetup(info, att), true);
   });
 }
 
@@ -219,3 +244,59 @@ export async function startLiveSession(cb: LiveCallbacks, context?: AIChatContex
   throw new Error(lastError || "Voce in tempo reale non disponibile");
 }
 
+
+
+const PREVIEW_TEXT = "Ciao, sono l'assistente di Taskly. Ti piace questa voce?";
+
+/**
+ * Fa sentire una voce: apre una breve sessione solo in ascolto (microfono
+ * spento), le fa dire una frase e chiude. Ritorna la funzione per fermarla.
+ * `onState(true)` quando parte l'audio, `onState(false)` quando finisce.
+ */
+export async function previewVoice(voice: string, onState: (playing: boolean) => void): Promise<() => void> {
+  const info = await fetchLiveSession();
+  const model = lastWorking && !lastWorking.minimal ? lastWorking.model : info.models[0];
+  const setup = JSON.stringify({
+    setup: {
+      model,
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { languageCode: "it-IT", voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+      },
+      systemInstruction: {
+        parts: [{ text: "Sei una voce di prova. Quando ricevi un testo, pronuncialo esattamente com'è, con tono naturale e senza aggiungere nulla." }],
+      },
+    },
+  });
+
+  let done = false;
+  const subs: { remove: () => void }[] = [];
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    subs.splice(0).forEach((x) => x.remove());
+    LiveModule.stop();
+    onState(false);
+  };
+  const timer = setTimeout(finish, 20000);
+  let spoke = false;
+  subs.push(
+    LiveModule.addListener("onReady", () => {
+      LiveModule.sendJSON(JSON.stringify({ realtimeInput: { text: `Pronuncia esattamente questa frase: ${PREVIEW_TEXT}` } }));
+    }),
+    LiveModule.addListener("onSpeaking", (e) => {
+      if (e.speaking) {
+        spoke = true;
+        onState(true);
+      } else if (spoke) finish();
+    }),
+    LiveModule.addListener("onTurnComplete", () => {
+      // Se non ha detto nulla non c'è audio da aspettare.
+      if (!spoke) finish();
+    }),
+    LiveModule.addListener("onClosed", finish)
+  );
+  LiveModule.start(`${WS_URL}?access_token=${encodeURIComponent(info.token)}`, setup, false);
+  return finish;
+}
