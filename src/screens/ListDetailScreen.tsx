@@ -50,6 +50,7 @@ import { confirmDestructive } from "../services/confirm";
 import DraggableTodoRow from "../components/DraggableTodoRow";
 import GlassSurface from "../components/GlassSurface";
 import { applyTodoImportant, noteTodoImportant } from "../services/importantOverrides";
+import { onUi } from "../services/uiBus";
 import { useHeaderHeight } from "@react-navigation/elements";
 import BottomFade from "../components/BottomFade";
 import WavingFlag from "../components/WavingFlag";
@@ -365,6 +366,7 @@ const TodoRow = memo(function TodoRow({
           { key: "delete", symbol: "trash", tint: t.danger, label: "Elimina", onTrigger: () => onDelete(todo.id) },
         ]}
       >
+        <View style={{ width: rowW }}>
         <Host
           matchContents={{ horizontal: false, vertical: true }}
           style={{ width: rowW }}
@@ -487,10 +489,12 @@ const TodoRow = memo(function TodoRow({
           ) : null}
 
           {canDrag && !editMode ? (
+            // Solo disegno: il tocco lo prende l'area trasparente sopra il menu
+            // nativo (vedi sotto), altrimenti vince il tieni-premuto del menu.
             <TourTargetView targetId="list-first-handle" enabled={index === 0}>
-              <Pressable onLongPress={onDrag} disabled={isActive} style={{ marginLeft: 6, padding: 6 }}>
+              <View style={{ marginLeft: 6, padding: 6 }}>
                 <SymbolView name="line.3.horizontal" size={18} weight="bold" tintColor={t.sub} />
-              </Pressable>
+              </View>
             </TourTargetView>
           ) : null}
 
@@ -520,6 +524,17 @@ const TodoRow = memo(function TodoRow({
             </ContextMenu.Trigger>
           </ContextMenu>
         </Host>
+        {canDrag && !editMode ? (
+          // Sta sopra il menu nativo: un tocco qui non arriva al suo
+          // tieni-premuto, quindi il drag parte invece del menu.
+          <Pressable
+            onLongPress={onDrag}
+            delayLongPress={200}
+            disabled={isActive}
+            style={{ position: "absolute", right: 6, top: 0, bottom: 0, width: 48 }}
+          />
+        ) : null}
+        </View>
       </SwipeableRow>
       </TourTargetView>
     </DraggableTodoRow>
@@ -884,6 +899,9 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchTodos, listId]);
+
+  // L'assistente ha modificato dei dati: si ricarica la lista in silenzio.
+  useEffect(() => onUi((event) => event === "dataChanged" && fetchTodos(true)), [fetchTodos]);
 
   // Guida contestuale "todoCreate": parte alla prima lista aperta (il
   // context la ignora silenziosamente se già completata/saltata in passato).

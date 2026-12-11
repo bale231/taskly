@@ -223,14 +223,9 @@ export const TOURS: Record<TourId, TourDefinition> = {
         description: "Chiedi di creare liste, aggiungere o completare ToDo: lo fa l'assistente.",
       },
       {
-        targetId: "assistant-history",
-        title: "Cronologia",
-        description: "Riapri le conversazioni passate.",
-      },
-      {
-        targetId: "assistant-new",
-        title: "Nuova chat",
-        description: "Parti da zero quando cambi argomento.",
+        targetId: "assistant-menu",
+        title: "Menu",
+        description: "Nuova chat, cronologia delle conversazioni, questa guida e come contattarci.",
       },
     ],
   },

@@ -19,6 +19,10 @@ interface PendingRequest<T> {
 // In-memory cache storage
 const cache = new Map<string, CacheEntry<unknown>>();
 const pendingRequests = new Map<string, PendingRequest<unknown>>();
+// Cambia a ogni invalidazione: una risposta partita PRIMA dell'invalidazione
+// (e quindi vecchia) non deve più finire in cache quando arriva, altrimenti
+// resuscita per qualche secondo dati che l'utente ha appena modificato.
+let epoch = 0;
 
 // Default TTL values (in milliseconds)
 export const CACHE_TTL = {
@@ -60,6 +64,7 @@ export function setCache<T>(key: string, data: T, ttl: number): void {
  * Invalidate cache entries matching a pattern
  */
 export function invalidateCache(pattern?: string | RegExp): void {
+  epoch++;
   if (!pattern) {
     cache.clear();
     return;
@@ -95,9 +100,10 @@ export async function deduplicatedFetch<T>(
   }
 
   // Create new request
+  const startEpoch = epoch;
   const promise = fetcher()
     .then((data) => {
-      setCache(key, data, ttl);
+      if (startEpoch === epoch) setCache(key, data, ttl);
       pendingRequests.delete(key);
       return data;
     })

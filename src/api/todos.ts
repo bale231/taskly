@@ -191,6 +191,9 @@ export async function deleteList(listId: number) {
 
 // ⚑ Segna/toglie "importante" a una lista (in cima alla Home)
 export async function setListImportant(listId: number, isImportant: boolean) {
+  // Già prima del PATCH: una risposta in cache o in volo non deve riportare
+  // il valore vecchio mentre il server sta ancora salvando.
+  invalidateCache(/^lists?:/);
   const res = await fetchWithAuth(`${API_URL}/lists/${listId}/important/`, {
     method: "PATCH",
     body: JSON.stringify({ is_important: isImportant }),
@@ -302,6 +305,7 @@ export async function toggleTodo(todoId: number) {
 
 // ✅ PATCH segna/toglie "importante" (le importanti restano in cima)
 export async function setTodoImportant(todoId: number, isImportant: boolean) {
+  invalidateCache(/^lists?:/);
   const res = await fetchWithAuth(`${API_URL}/todos/${todoId}/important/`, {
     method: "PATCH",
     body: JSON.stringify({ is_important: isImportant }),

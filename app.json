@@ -12,6 +12,8 @@
       "bundleIdentifier": "com.bale231.taskly",
       "icon": "./assets/ios-icon-taskly.png",
       "infoPlist": {
+        "NSMicrophoneUsageDescription": "Taskly usa il microfono per dettare i messaggi all'assistente.",
+        "NSSpeechRecognitionUsageDescription": "Taskly usa il riconoscimento vocale per trasformare in testo ciò che dici all'assistente.",
         "NSPhotoLibraryUsageDescription": "Taskly usa la libreria foto per aggiornare la tua immagine del profilo.",
         "ITSAppUsesNonExemptEncryption": false
       },

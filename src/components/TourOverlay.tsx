@@ -5,10 +5,12 @@ import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from
 import Animated, {
   Easing,
   FadeIn,
+  FadeOut,
   useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
+  withSequence,
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -99,6 +101,8 @@ function readHeaderFrames(): TargetRect[] | null {
 
 const MOVE_EASE = Easing.bezier(0.22, 1, 0.36, 1);
 const MOVE_MS = 480;
+/** Durata della dissolvenza di chiusura della guida. */
+const AFTER_MS = 360;
 
 function TourContent() {
   const { activeTourId, activeStepIndex, activeRect, nextStep, prevStep, skipTour } = useTour();
@@ -261,7 +265,11 @@ function TourContent() {
 
   return (
     // Blocca ogni tocco: finché la guida è attiva si può solo usarla (o saltarla).
-    <View pointerEvents="auto" style={[StyleSheet.absoluteFill, { zIndex: 1000, elevation: 1000 }]}>
+    <Animated.View
+      exiting={FadeOut.duration(AFTER_MS)}
+      pointerEvents="auto"
+      style={[StyleSheet.absoluteFill, { zIndex: 1000, elevation: 1000 }]}
+    >
       <Pressable style={StyleSheet.absoluteFill} onPress={() => {}} accessible={false} />
       <Animated.View key={`veil-${activeTourId}`} entering={FadeIn.duration(260)} style={StyleSheet.absoluteFill} pointerEvents="none">
         <Svg width={width} height={height}>
@@ -355,15 +363,48 @@ function TourContent() {
           </View>
         </View>
       </Animated.View>
-    </View>
+    </Animated.View>
+  );
+}
+
+/** Alla chiusura della guida (Salta, Fine…) la schermata sotto si sfoca per
+ * un attimo e torna nitida mentre velo e card si dissolvono. */
+function ClosingBlur() {
+  const o = useSharedValue(0);
+  useEffect(() => {
+    o.value = withSequence(
+      withTiming(1, { duration: 140, easing: Easing.out(Easing.quad) }),
+      withTiming(0, { duration: AFTER_MS, easing: Easing.inOut(Easing.quad) })
+    );
+  }, [o]);
+  const style = useAnimatedStyle(() => ({ opacity: o.value }));
+  if (Platform.OS !== "ios") return null;
+  return (
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { zIndex: 1000, elevation: 1000 }, style]}>
+      <BlurView style={StyleSheet.absoluteFill} intensity={30} />
+    </Animated.View>
   );
 }
 
 /** Overlay della guida + coriandoli (sempre montati, sopra tutto). */
 export default function TourOverlay() {
+  const { activeTourId } = useTour();
+  // Rileva "era attiva, ora no": monta per un attimo il blur di chiusura.
+  const wasActive = useRef(false);
+  const [closing, setClosing] = useState(0);
+  useEffect(() => {
+    if (wasActive.current && !activeTourId) {
+      setClosing((n) => n + 1);
+      const id = setTimeout(() => setClosing(0), 140 + AFTER_MS + 80);
+      wasActive.current = false;
+      return () => clearTimeout(id);
+    }
+    wasActive.current = !!activeTourId;
+  }, [activeTourId]);
   return (
     <>
       <TourContent />
+      {closing > 0 ? <ClosingBlur key={closing} /> : null}
       <ConfettiLayer />
     </>
   );
@@ -404,7 +445,11 @@ function FullScreenStep({
     if (kind === "finish") emitConfetti();
   }, [kind]);
   return (
-    <View pointerEvents="auto" style={[StyleSheet.absoluteFill, { zIndex: 1000, elevation: 1000 }]}>
+    <Animated.View
+      exiting={FadeOut.duration(AFTER_MS)}
+      pointerEvents="auto"
+      style={[StyleSheet.absoluteFill, { zIndex: 1000, elevation: 1000 }]}
+    >
       <Animated.View entering={FadeIn.duration(250)} style={StyleSheet.absoluteFill} pointerEvents="none">
         {Platform.OS === "ios" ? <BlurView style={StyleSheet.absoluteFill} intensity={40} tint="dark" /> : null}
         <View style={[StyleSheet.absoluteFill, { backgroundColor: VEIL_FULL }]} />
@@ -467,6 +512,6 @@ function FullScreenStep({
           </Pressable>
         ) : null}
       </Animated.View>
-    </View>
+    </Animated.View>
   );
 }

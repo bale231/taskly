@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as Haptics from "expo-haptics";
 import {
   ActivityIndicator,
+  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
@@ -21,15 +22,21 @@ import {
 import Animated, {
   Easing,
   FadeIn,
+  FadeInDown,
+  FadeInLeft,
+  FadeInRight,
   FadeOut,
-  interpolateColor,
+  FadeOutLeft,
+  FadeOutRight,
   runOnJS,
+  type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
   withRepeat,
   withSequence,
   withTiming,
+  ZoomIn,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -37,6 +44,7 @@ import {
   fetchConversation,
   fetchConversations,
   sendAIChatMessage,
+  type AIAction,
   type ConversationMessage,
   type ConversationSummary,
 } from "../api/aiChat";
@@ -47,8 +55,17 @@ import { useTour } from "../context/TourContext";
 import TourTargetView from "./TourTargetView";
 import { FONT, type Tokens } from "../design/tokens";
 import { onOpenSupport } from "../services/supportBus";
+import { ensureMicPermission, startLiveSession, type LiveHandle } from "../services/geminiLive";
 import { getAnyAppCache } from "../services/storage";
 import GlassSurface from "./GlassSurface";
+import PaperBackdrop from "./PaperBackdrop";
+import { Button as NativeButton, Host, Menu } from "@expo/ui/swift-ui";
+import { buttonBorderShape, buttonStyle, controlSize, labelStyle } from "@expo/ui/swift-ui/modifiers";
+import AssistantActionCard, { ACTION_UNDO_MS, type ActionCardState } from "./AssistantActionCard";
+import { needsConfirm, runActions } from "../services/aiActions";
+import { navigationRef } from "../navigation/navigationRef";
+import AssistantVoiceMode, { type VoicePhase } from "./AssistantVoiceMode";
+import { cancelDictation, ensureSpeechPermission, speak, startDictation, stopDictation, stopSpeaking } from "../services/speech";
 
 interface ChatMessage {
   id: number;
@@ -56,7 +73,12 @@ interface ChatMessage {
   sender: "user" | "bot";
   /** "HH:MM" di invio; assente per le chat ripristinate dalla cronologia. */
   time?: string;
+  /** Azioni che l'assistente ha fatto (o propone) con questo messaggio. */
+  card?: ActionCardState;
 }
+
+/** Funzioni «Annulla» delle card (non serializzabili: fuori dallo state). */
+const cardUndos = new Map<number, () => Promise<void>>();
 
 function nowTime(): string {
   const d = new Date();
@@ -75,10 +97,10 @@ const WELCOME_MESSAGE: ChatMessage = {
 };
 
 const QUICK_SUGGESTIONS: { text: string; icon: SFSymbol; color: string }[] = [
-  { text: "Come creo una lista?", icon: "plus", color: "#2F5FE3" },
-  { text: "Come funziona l'offline?", icon: "icloud.slash", color: "#1E8449" },
-  { text: "Come condivido una lista?", icon: "person.2.fill", color: "#6A43D4" },
-  { text: "Come uso la guida?", icon: "questionmark", color: "#A86A00" },
+  { text: "Voglio aggiungere delle ToDo", icon: "plus", color: "#2F5FE3" },
+  { text: "Crea una nuova lista", icon: "folder.badge.plus", color: "#1E8449" },
+  { text: "Cosa mi resta da fare?", icon: "clock", color: "#A86A00" },
+  { text: "Come funziona l'offline?", icon: "questionmark", color: "#6A43D4" },
 ];
 
 /** Domande di approfondimento mostrate sotto l'ultima risposta, scelte in
@@ -237,7 +259,8 @@ export default function SupportWidget() {
   const { isOnline } = useNetwork();
   const insets = useSafeAreaInsets();
   const { height: windowH } = useWindowDimensions();
-  const sheetH = Math.round(windowH * 0.75);
+  // A schermo intero: l'assistente occupa tutta la pagina e si chiude trascinando verso il basso.
+  const sheetH = windowH;
 
   const [isOpen, setIsOpen] = useState(false);
   // Lo sheet va smontato solo DOPO l'animazione di chiusura.
@@ -340,8 +363,356 @@ export default function SupportWidget() {
     [translateY, backdropOpacity]
   );
 
+  // ── Voce ────────────────────────────────────────────────────────────
+  const [listening, setListening] = useState(false);
+  const [speakingId, setSpeakingId] = useState<number | null>(null);
+  const micLevel = useSharedValue(0);
+  const dictationBase = useRef("");
+  const detachDictation = useRef<(() => void) | null>(null);
+  const detachSpeak = useRef<(() => void) | null>(null);
+
+  const toggleDictation = async () => {
+    if (listening) {
+      stopDictation();
+      return;
+    }
+    if (!(await ensureSpeechPermission())) return;
+    stopSpeaking();
+    setSpeakingId(null);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    // Ciò che c'era già nel campo resta: la dettatura si aggiunge in coda.
+    dictationBase.current = chatInput.trim() ? `${chatInput.trimEnd()} ` : "";
+    setListening(true);
+    detachDictation.current?.();
+    detachDictation.current = startDictation({
+      onText: (text) => setChatInput(dictationBase.current + text),
+      onLevel: (l) => {
+        micLevel.value = withTiming(l, { duration: 90 });
+      },
+      onEnd: () => {
+        setListening(false);
+        micLevel.value = withTiming(0, { duration: 200 });
+        detachDictation.current?.();
+        detachDictation.current = null;
+      },
+    });
+  };
+
+  const toggleSpeak = (id: number, text: string) => {
+    detachSpeak.current?.();
+    if (speakingId === id) {
+      stopSpeaking();
+      setSpeakingId(null);
+      return;
+    }
+    if (listening) cancelDictation();
+    setSpeakingId(id);
+    detachSpeak.current = speak(text, () => setSpeakingId((cur) => (cur === id ? null : cur)));
+  };
+
+  const stopAllVoice = () => {
+    cancelDictation();
+    stopSpeaking();
+    detachDictation.current?.();
+    detachDictation.current = null;
+    detachSpeak.current?.();
+    detachSpeak.current = null;
+    setListening(false);
+    setSpeakingId(null);
+  };
+
+  // ── Conversazione a voce (mani libere) ─────────────────────────────
+  // ascolto → (silenzio) → invio → risposta letta → di nuovo ascolto.
+  const [voice, setVoice] = useState<{ phase: VoicePhase; caption: string } | null>(null);
+  const voiceOn = useRef(false);
+  const heard = useRef("");
+  const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearSilence = () => {
+    if (silenceTimer.current) clearTimeout(silenceTimer.current);
+    silenceTimer.current = null;
+  };
+
+  function voiceListen() {
+    if (!voiceOn.current) return;
+    heard.current = "";
+    clearSilence();
+    setVoice({ phase: "listening", caption: "" });
+    detachDictation.current?.();
+    detachDictation.current = startDictation({
+      onText: (text) => {
+        heard.current = text;
+        setVoice((v) => (v ? { ...v, caption: text } : v));
+        // 1,4 s di silenzio dopo aver parlato = ha finito la frase.
+        clearSilence();
+        silenceTimer.current = setTimeout(() => stopDictation(), 1400);
+      },
+      onLevel: (l) => {
+        micLevel.value = withTiming(l, { duration: 90 });
+      },
+      onEnd: () => {
+        clearSilence();
+        micLevel.value = withTiming(0, { duration: 200 });
+        detachDictation.current?.();
+        detachDictation.current = null;
+        if (!voiceOn.current) return;
+        const said = heard.current.trim();
+        if (said) voiceAsk(said);
+        else setTimeout(voiceListen, 250); // niente detto: il riconoscimento è scaduto, si riparte
+      },
+    });
+  }
+
+  async function voiceAsk(said: string) {
+    setVoice({ phase: "thinking", caption: said });
+    const reply = await sendTextRef.current(said);
+    if (!voiceOn.current) return;
+    if (!reply) {
+      voiceListen();
+      return;
+    }
+    setVoice({ phase: "speaking", caption: reply });
+    detachSpeak.current?.();
+    detachSpeak.current = speak(reply, () => {
+      detachSpeak.current = null;
+      if (voiceOn.current) voiceListen();
+    });
+  }
+
+  // ── Voce in tempo reale (Gemini Live) ──────────────────────────────
+  const live = useRef<LiveHandle | null>(null);
+  const outLevel = useSharedValue(0);
+  const liveSpeaking = useRef(false);
+  const liveBusy = useRef(false);
+  const liveThinking = useRef(false);
+  const liveThinkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveReconnects = useRef<number[]>([]);
+  type LiveTurn = {
+    user: string;
+    bot: string;
+    userMsgId: number | null;
+    firstCardId: number | null;
+    cardId: number | null;
+    actions: AIAction[];
+    timer: ReturnType<typeof setTimeout> | null;
+  };
+  const freshTurn = (): LiveTurn => ({ user: "", bot: "", userMsgId: null, firstCardId: null, cardId: null, actions: [], timer: null });
+  const turn = useRef<LiveTurn>(freshTurn());
+
+  const refreshLive = () => {
+    const speaking = liveSpeaking.current;
+    const phase: VoicePhase = speaking ? "speaking" : liveBusy.current || liveThinking.current ? "thinking" : "listening";
+    const caption = speaking ? turn.current.bot.trim() : turn.current.user.trim();
+    setVoice((v) => (v ? { phase, caption } : v));
+  };
+
+  const patchMessageText = (id: number, text: string) =>
+    setChatMessages((prev) => prev.map((m) => (m.id === id ? { ...m, text } : m)));
+
+  /** Il messaggio dell'utente compare in chat appena serve (es. quando arriva una card). */
+  const ensureUserMessage = () => {
+    const t = turn.current;
+    const text = t.user.trim();
+    if (!text) return;
+    if (t.userMsgId == null) {
+      t.userMsgId = messageIdCounter++;
+      appendMessage({ id: t.userMsgId, text, sender: "user", time: nowTime() });
+    } else patchMessageText(t.userMsgId, text);
+  };
+
+  /** Esegue subito la card in attesa (le azioni lievi partono dopo una breve pausa, per raggrupparle). */
+  const runPendingCard = () => {
+    const t = turn.current;
+    if (t.timer) clearTimeout(t.timer);
+    t.timer = null;
+    if (t.cardId != null && t.actions.length && !needsConfirm(t.actions)) {
+      runCard(t.cardId, t.actions);
+      t.cardId = null;
+      t.actions = [];
+    }
+  };
+
+  const flushLiveTurn = () => {
+    runPendingCard();
+    const t = turn.current;
+    ensureUserMessage();
+    const bot = t.bot.trim();
+    if (bot) {
+      if (t.firstCardId != null) patchMessageText(t.firstCardId, bot);
+      else appendMessage({ id: messageIdCounter++, text: bot, sender: "bot", time: nowTime() });
+    }
+    turn.current = freshTurn();
+    if (liveThinkTimer.current) clearTimeout(liveThinkTimer.current);
+    liveThinking.current = false;
+    refreshLive();
+  };
+
+  const liveCallbacks = {
+    onReady: () => {
+      refreshLive();
+    },
+    onSpeaking: (on: boolean) => {
+      liveSpeaking.current = on;
+      if (on) {
+        liveThinking.current = false;
+        if (liveThinkTimer.current) clearTimeout(liveThinkTimer.current);
+      } else {
+        outLevel.value = withTiming(0, { duration: 160 });
+      }
+      refreshLive();
+    },
+    onUserText: (chunk: string) => {
+      turn.current.user += chunk;
+      if (turn.current.userMsgId != null) ensureUserMessage();
+      // Se dopo l'ultima parola non succede nulla per un po', sta pensando.
+      liveThinking.current = false;
+      if (liveThinkTimer.current) clearTimeout(liveThinkTimer.current);
+      liveThinkTimer.current = setTimeout(() => {
+        if (!liveSpeaking.current) {
+          liveThinking.current = true;
+          refreshLive();
+        }
+      }, 900);
+      refreshLive();
+    },
+    onBotText: (chunk: string) => {
+      turn.current.bot += chunk;
+      refreshLive();
+    },
+    onTurnComplete: flushLiveTurn,
+    onInterrupted: () => {
+      liveSpeaking.current = false;
+      outLevel.value = withTiming(0, { duration: 160 });
+      flushLiveTurn();
+    },
+    onMicLevel: (l: number) => {
+      micLevel.value = withTiming(l, { duration: 90 });
+    },
+    onOutLevel: (l: number) => {
+      outLevel.value = withTiming(l, { duration: 90 });
+    },
+    onBusy: (busy: boolean) => {
+      liveBusy.current = busy;
+      refreshLive();
+    },
+    onActions: (actions: AIAction[]): boolean => {
+      const t = turn.current;
+      ensureUserMessage();
+      t.actions.push(...actions);
+      const confirm = needsConfirm(t.actions);
+      const status = confirm ? "confirm" : "running";
+      if (t.cardId == null) {
+        t.cardId = messageIdCounter++;
+        if (t.firstCardId == null) t.firstCardId = t.cardId;
+        appendMessage({ id: t.cardId, text: "", sender: "bot", time: nowTime(), card: { actions: t.actions.slice(), status } });
+        lastCardMsgId.current = t.cardId;
+      } else {
+        patchCard(t.cardId, { actions: t.actions.slice(), status });
+      }
+      if (t.timer) clearTimeout(t.timer);
+      t.timer = confirm ? null : setTimeout(runPendingCard, 700);
+      return confirm;
+    },
+    onClosed: (info: { code: number; reason: string }) => {
+      live.current = null;
+      if (!voiceOn.current) return;
+      flushLiveTurn();
+      // Le sessioni durano pochi minuti: se cade, si riapre da sola (al massimo 3 volte al minuto).
+      const now = Date.now();
+      liveReconnects.current = liveReconnects.current.filter((x) => now - x < 60000);
+      if (liveReconnects.current.length >= 3) {
+        voiceStop();
+        Alert.alert("Conversazione interrotta", info.reason || "La connessione vocale si è chiusa.");
+        return;
+      }
+      liveReconnects.current.push(now);
+      setVoice({ phase: "thinking", caption: "Mi ricollego…" });
+      liveStart();
+    },
+  };
+  const liveCallbacksRef = useRef(liveCallbacks);
+  liveCallbacksRef.current = liveCallbacks;
+
+  async function liveStart() {
+    try {
+      const route = navigationRef.isReady() ? navigationRef.getCurrentRoute() : undefined;
+      const listId = route?.name === "ListDetail" ? (route.params as { listId?: number } | undefined)?.listId : undefined;
+      // Le callback passano da un ref: restano aggiornate anche dopo un ricollegamento.
+      const cbs = new Proxy({} as typeof liveCallbacks, {
+        get: (_, key) => (liveCallbacksRef.current as Record<string | symbol, unknown>)[key],
+      });
+      const handle = await startLiveSession(cbs, listId && listId > 0 ? { list_id: listId } : undefined);
+      if (!voiceOn.current) {
+        handle.stop();
+        return;
+      }
+      live.current = handle;
+    } catch (e) {
+      if (!voiceOn.current) return;
+      // Voce in tempo reale non disponibile: si ripiega sul vecchio metodo (dettatura + lettura).
+      Alert.alert(
+        "Voce in tempo reale non disponibile",
+        `${e instanceof Error ? e.message.slice(0, 220) : "Errore sconosciuto"}\n\nUso la modalità classica.`
+      );
+      if (await ensureSpeechPermission()) voiceListen();
+      else voiceStop();
+    }
+  }
+
+  const voiceStart = async () => {
+    if (voiceOn.current) return;
+    if (!(await ensureMicPermission())) return;
+    Keyboard.dismiss();
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    stopAllVoice();
+    voiceOn.current = true;
+    lastCardMsgId.current = null;
+    turn.current = freshTurn();
+    liveSpeaking.current = false;
+    liveBusy.current = false;
+    liveThinking.current = false;
+    liveReconnects.current = [];
+    setVoice({ phase: "thinking", caption: "Mi collego…" });
+    liveStart();
+  };
+
+  const voiceStop = () => {
+    voiceOn.current = false;
+    clearSilence();
+    live.current?.stop();
+    live.current = null;
+    if (liveThinkTimer.current) clearTimeout(liveThinkTimer.current);
+    // Ciò che è stato detto fino a qui resta in chat.
+    const t = turn.current;
+    if (t.user.trim() || t.bot.trim() || t.actions.length) flushLiveTurn();
+    stopAllVoice();
+    micLevel.value = withTiming(0, { duration: 200 });
+    outLevel.value = withTiming(0, { duration: 200 });
+    setVoice(null);
+  };
+
+  /** Tocco sulla sfera: se sta parlando lo zittisce e torna ad ascoltare. */
+  const voiceOrbPress = () => {
+    if (!voice) return;
+    if (voice.phase === "speaking") {
+      if (live.current) {
+        live.current.interrupt();
+        return;
+      }
+      detachSpeak.current?.();
+      detachSpeak.current = null;
+      stopSpeaking();
+      voiceListen();
+    }
+  };
+
   const handleClose = () => {
     Keyboard.dismiss();
+    if (voiceOn.current) voiceStop();
+    else {
+      clearSilence();
+      stopAllVoice();
+      setVoice(null);
+    }
     setIsOpen(false);
   };
 
@@ -352,9 +723,61 @@ export default function SupportWidget() {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
   };
 
-  const sendText = async (text: string) => {
+  const patchCard = (id: number, patch: Partial<ActionCardState>) => {
+    setChatMessages((prev) => prev.map((m) => (m.id === id && m.card ? { ...m, card: { ...m.card, ...patch } } : m)));
+    // La card cambia altezza (righe, bottoni): tiene il fondo in vista.
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+  };
+
+  /** Esegue le azioni di una card: righe che si spuntano, poi «Annulla» per qualche secondo. */
+  const runCard = async (id: number, actions: ActionCardState["actions"]) => {
+    patchCard(id, { status: "running" });
+    try {
+      const run = await runActions(actions);
+      if (run.undo) cardUndos.set(id, run.undo);
+      patchCard(id, { status: "done", rows: run.rows, canUndo: !!run.undo });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      if (run.undo) {
+        setTimeout(() => {
+          cardUndos.delete(id);
+          patchCard(id, { canUndo: false });
+        }, ACTION_UNDO_MS);
+      }
+    } catch {
+      patchCard(id, { status: "error" });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    }
+  };
+
+  const confirmCard = (id: number) => {
+    const card = chatMessages.find((m) => m.id === id)?.card;
+    if (card && card.status === "confirm") runCard(id, card.actions);
+  };
+
+  const cancelCard = (id: number) => patchCard(id, { status: "cancelled" });
+
+  const undoCard = async (id: number) => {
+    const undo = cardUndos.get(id);
+    if (!undo) return;
+    cardUndos.delete(id);
+    patchCard(id, { canUndo: false });
+    try {
+      await undo();
+      patchCard(id, { status: "undone" });
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    } catch {
+      patchCard(id, { status: "error" });
+    }
+  };
+
+  /** Messaggio bot con l'ultima card di azioni (la mostra anche la modalità vocale). */
+  const lastCardMsgId = useRef<number | null>(null);
+
+  /** Invia il testo e ritorna la risposta dell'assistente (null se non è partito). */
+  const sendText = async (text: string): Promise<string | null> => {
     const trimmed = text.trim();
-    if (!trimmed || isTyping) return;
+    if (!trimmed || isTyping) return null;
+    lastCardMsgId.current = null;
 
     appendMessage({ id: messageIdCounter++, text: trimmed, sender: "user", time: nowTime() });
     setChatInput("");
@@ -366,14 +789,33 @@ export default function SupportWidget() {
 
     try {
       if (isOnline) {
-        const response = await sendAIChatMessage(trimmed, history, conversationId);
-        appendMessage({ id: messageIdCounter++, text: response.reply, sender: "bot", time: nowTime() });
+        // Se l'utente sta guardando una lista, «questa lista» è quella.
+        const route = navigationRef.isReady() ? navigationRef.getCurrentRoute() : undefined;
+        const listId = route?.name === "ListDetail" ? (route.params as { listId?: number } | undefined)?.listId : undefined;
+        const response = await sendAIChatMessage(
+          trimmed,
+          history,
+          conversationId,
+          listId && listId > 0 ? { list_id: listId } : undefined
+        );
+        const botId = messageIdCounter++;
+        const actions = response.actions ?? [];
+        appendMessage({
+          id: botId,
+          text: response.reply,
+          sender: "bot",
+          time: nowTime(),
+          card: actions.length ? { actions, status: needsConfirm(actions) ? "confirm" : "running" } : undefined,
+        });
+        if (actions.length) lastCardMsgId.current = botId;
+        // Modifiche leggere: partono subito (con «Annulla»); le altre aspettano il «Conferma».
+        if (actions.length && !needsConfirm(actions)) runCard(botId, actions);
         // Il server assegna l'id al primo messaggio: da qui in poi lo si
         // rimanda, così gli scambi successivi finiscono nella stessa
         // conversazione invece di crearne una per ognuno.
         if (response.conversation_id) setConversationId(response.conversation_id);
         setIsTyping(false);
-        return;
+        return response.reply;
       }
     } catch {
       // Rete presente ma il servizio AI non risponde correttamente (es.
@@ -381,11 +823,14 @@ export default function SupportWidget() {
       // se fosse offline, invece di mostrare un errore all'utente.
     }
 
-    setTimeout(() => {
-      appendMessage({ id: messageIdCounter++, text: getAIResponse(trimmed), sender: "bot", time: nowTime() });
-      setIsTyping(false);
-    }, 300);
+    const fallback = getAIResponse(trimmed);
+    await new Promise((r) => setTimeout(r, 300));
+    appendMessage({ id: messageIdCounter++, text: fallback, sender: "bot", time: nowTime() });
+    setIsTyping(false);
+    return fallback;
   };
+  const sendTextRef = useRef(sendText);
+  sendTextRef.current = sendText;
 
   /** Riporta la chat allo stato iniziale, con le domande rapide di nuovo
    * visibili. La conversazione precedente non si perde: resta salvata sul
@@ -484,25 +929,19 @@ export default function SupportWidget() {
             {
               height: sheetH,
               flexShrink: 1,
-              borderTopLeftRadius: 34,
-              borderTopRightRadius: 34,
+              borderTopLeftRadius: 44,
+              borderTopRightRadius: 44,
               overflow: "hidden",
-              shadowColor: "#000",
-              shadowOffset: { width: 0, height: -6 },
-              shadowOpacity: 0.2,
-              shadowRadius: 20,
-              elevation: 12,
+              backgroundColor: t.bg,
             },
           ]}
         >
-          <GlassSurface
-            style={StyleSheet.absoluteFill}
-            colorScheme={t.dark ? "dark" : "light"}
-            tint={t.dark ? "dark" : "light"}
-            intensity={95}
-          />
+          {/* Carta con gli aloni di colore, come il resto dell'app. */}
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { overflow: "hidden" }]}>
+            <PaperBackdrop />
+          </View>
 
-          <View style={{ flex: 1, paddingBottom: keyboardUp ? 8 : insets.bottom + 4 }}>
+          <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: keyboardUp ? 8 : insets.bottom + 4 }}>
             {/* Trascinando maniglia e intestazione verso il basso il pannello
                 segue il dito e si chiude (soglia o scatto), come uno sheet nativo. */}
             <View {...sheetPan.panHandlers}>
@@ -529,13 +968,23 @@ export default function SupportWidget() {
                 paddingBottom: 10,
               }}
             >
-              <Orb size={38} symbol={activeTab === "ai" ? "sparkles" : "envelope.fill"} />
+              <Animated.View key={`orb-${activeTab}`} entering={ZoomIn.duration(240)}>
+                <Orb size={38} symbol={activeTab === "ai" ? "sparkles" : "envelope.fill"} />
+              </Animated.View>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontFamily: FONT.black, fontSize: 18, color: t.ink, lineHeight: 22 }}>
+                <Animated.Text
+                  key={`title-${activeTab}`}
+                  entering={FadeInDown.duration(240)}
+                  style={{ fontFamily: FONT.black, fontSize: 18, color: t.ink, lineHeight: 22 }}
+                >
                   {activeTab === "ai" ? "Assistente" : "Contattaci"}
-                </Text>
+                </Animated.Text>
                 {activeTab === "ai" ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                  <Animated.View
+                    key="sub-ai"
+                    entering={FadeInDown.duration(240).delay(40)}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 5 }}
+                  >
                     <OnlineDot color={isOnline ? (t.dark ? "#4ADE80" : "#1E8449") : t.sub} active={isOnline} />
                     <Text
                       style={{
@@ -546,40 +995,59 @@ export default function SupportWidget() {
                     >
                       {isOnline ? "online" : "offline"}
                     </Text>
-                  </View>
+                  </Animated.View>
                 ) : (
-                  <Text style={{ fontFamily: FONT.bold, fontSize: 12, color: t.sub }}>Scrivici un messaggio</Text>
+                  <Animated.Text
+                    key="sub-contact"
+                    entering={FadeInDown.duration(240).delay(40)}
+                    style={{ fontFamily: FONT.bold, fontSize: 12, color: t.sub }}
+                  >
+                    Scrivici un messaggio
+                  </Animated.Text>
                 )}
               </View>
-              {activeTab === "ai" && (
-                <>
-                  <TourTargetView targetId="assistant-new">
-                    <GlassRoundButton symbol="square.and.pencil" label="Nuova chat" onPress={handleNewChat} />
-                  </TourTargetView>
-                  <TourTargetView targetId="assistant-history">
-                    <GlassRoundButton symbol="clock" label="Cronologia chat" onPress={handleOpenHistory} />
-                  </TourTargetView>
-                  <GlassRoundButton
-                    symbol="questionmark.circle"
-                    label="Rivedi la guida dell'assistente"
-                    onPress={() => restartTour("assistant")}
-                  />
-                </>
-              )}
-              <GlassRoundButton symbol="xmark" label="Chiudi" onPress={handleClose} />
+              <TourTargetView targetId="assistant-menu">
+                {/* Menu nativo che si apre con un tocco (ContextMenu serviva la pressione lunga). */}
+                <Host matchContents colorScheme={t.dark ? "dark" : "light"}>
+                  <Menu
+                    label="Menu"
+                    systemImage="ellipsis"
+                    modifiers={[labelStyle("iconOnly"), buttonStyle("glass"), buttonBorderShape("circle"), controlSize("large")]}
+                  >
+                    {activeTab === "ai" ? (
+                      <>
+                        <NativeButton label="Nuova chat" systemImage="square.and.pencil" onPress={() => handleNewChat()} />
+                        <NativeButton label="Cronologia" systemImage="clock" onPress={() => handleOpenHistory()} />
+                        <NativeButton
+                          label="Rivedi la guida"
+                          systemImage="questionmark.circle"
+                          onPress={() => setTimeout(() => restartTour("assistant"), 180)}
+                        />
+                        <NativeButton label="Contattaci" systemImage="envelope" onPress={() => setActiveTab("contact")} />
+                      </>
+                    ) : (
+                      <NativeButton label="Torna all'assistente" systemImage="sparkles" onPress={() => setActiveTab("ai")} />
+                    )}
+                  </Menu>
+                </Host>
+              </TourTargetView>
+              <GlassRoundButton symbol="xmark" label="Chiudi" size={44} onPress={handleClose} />
             </View>
 
-            </View>
-
-            {/* Tab */}
-            <View style={{ paddingHorizontal: 18, paddingBottom: 6 }}>
-              <TabSwitcher activeTab={activeTab} onChange={setActiveTab} />
             </View>
 
             {/* `key` sul tab attivo: il vecchio contenuto esce e il nuovo
                 entra in dissolvenza, in sincrono con lo scorrimento del
                 riquadro del segmented control. */}
-            <Animated.View key={activeTab} entering={FadeIn.duration(180)} style={{ flex: 1 }}>
+            {/* Il contenitore tiene il posto: le due pagine si sovrappongono
+                (assoluto) mentre una esce e l'altra entra scorrendo di lato. */}
+            <View style={{ flex: 1, overflow: "hidden" }}>
+            <Animated.View
+              key={activeTab}
+              entering={(activeTab === "ai" ? FadeInLeft : FadeInRight).duration(280).easing(Easing.out(Easing.cubic))}
+              exiting={(activeTab === "ai" ? FadeOutLeft : FadeOutRight).duration(200)}
+              style={StyleSheet.absoluteFill}
+            >
               {activeTab === "ai" ? (
                 <TourTargetView targetId="assistant-chat" style={{ flex: 1 }}>
                 <ChatTab
@@ -591,6 +1059,15 @@ export default function SupportWidget() {
                   username={username}
                   onContact={() => setActiveTab("contact")}
                   onQuickSuggestion={sendText}
+                  onCardConfirm={confirmCard}
+                  onCardCancel={cancelCard}
+                  onCardUndo={undoCard}
+                  listening={listening}
+                  micLevel={micLevel}
+                  onMic={toggleDictation}
+                  onVoiceMode={voiceStart}
+                  speakingId={speakingId}
+                  onSpeak={toggleSpeak}
                   scrollRef={scrollRef}
                   inputRef={chatInputRef}
                 />
@@ -607,6 +1084,22 @@ export default function SupportWidget() {
                 />
               )}
             </Animated.View>
+            </View>
+
+            {voice ? (
+              <AssistantVoiceMode
+                phase={voice.phase}
+                caption={voice.caption}
+                level={micLevel}
+                outLevel={outLevel}
+                card={chatMessages.find((m) => m.id === lastCardMsgId.current)?.card}
+                onClose={voiceStop}
+                onOrbPress={voiceOrbPress}
+                onConfirm={() => lastCardMsgId.current != null && confirmCard(lastCardMsgId.current)}
+                onCancelCard={() => lastCardMsgId.current != null && cancelCard(lastCardMsgId.current)}
+                onUndo={() => lastCardMsgId.current != null && undoCard(lastCardMsgId.current)}
+              />
+            ) : null}
 
             {showHistory && (
               <HistoryPanel
@@ -781,79 +1274,6 @@ function formatConversationDate(iso: string): string {
   return date.toLocaleDateString("it-IT", { day: "numeric", month: "short" });
 }
 
-/**
- * Segmented control con thumb che trasla fisicamente da un tab all'altro:
- * un'unica pillola (inchiostro) che scorre sotto quella attiva, con il testo
- * che passa da `selInk` a `sub` in sincrono.
- */
-function TabSwitcher({ activeTab, onChange }: { activeTab: Tab; onChange: (tab: Tab) => void }) {
-  const { tokens: t } = useTheme();
-  const [halfWidth, setHalfWidth] = useState(0);
-  const progress = useSharedValue(activeTab === "contact" ? 1 : 0);
-
-  useEffect(() => {
-    // Niente molla: oltre 1 la pillola uscirebbe dal riquadro.
-    progress.value = withTiming(activeTab === "contact" ? 1 : 0, { duration: 240, easing: Easing.out(Easing.cubic) });
-  }, [activeTab, progress]);
-
-  const thumbStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: progress.value * halfWidth }],
-  }));
-
-  // Il colore del testo segue la stessa progress del riquadro, invece di
-  // cambiare di scatto al tap.
-  const aiTextStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(progress.value, [0, 1], [t.selInk, t.sub]),
-  }));
-  const contactTextStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(progress.value, [0, 1], [t.sub, t.selInk]),
-  }));
-
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        borderRadius: 18,
-        padding: 3,
-        backgroundColor: softBg(t),
-      }}
-    >
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          thumbStyle,
-          {
-            position: "absolute",
-            top: 3,
-            bottom: 3,
-            left: 3,
-            width: halfWidth,
-            borderRadius: 15,
-            backgroundColor: t.selBg,
-          },
-        ]}
-      />
-      <Pressable
-        onPress={() => onChange("ai")}
-        onLayout={(e) => setHalfWidth(e.nativeEvent.layout.width)}
-        style={{ flex: 1, alignItems: "center", paddingVertical: 8 }}
-      >
-        <Animated.Text style={[{ fontFamily: FONT.extrabold, fontSize: 13 }, aiTextStyle]}>
-          Assistente AI
-        </Animated.Text>
-      </Pressable>
-      <Pressable
-        onPress={() => onChange("contact")}
-        style={{ flex: 1, alignItems: "center", paddingVertical: 8 }}
-      >
-        <Animated.Text style={[{ fontFamily: FONT.extrabold, fontSize: 13 }, contactTextStyle]}>
-          Contattaci
-        </Animated.Text>
-      </Pressable>
-    </View>
-  );
-}
-
 function TypingDots({ color }: { color: string }) {
   return (
     <View style={{ flexDirection: "row", gap: 4, paddingVertical: 4 }}>
@@ -886,6 +1306,37 @@ function TypingDot({ delay, color }: { delay: number; color: string }) {
   return <Animated.View style={[style, { width: 6, height: 6, borderRadius: 3, backgroundColor: color }]} />;
 }
 
+/** Microfono: tondo scuro; mentre ascolta diventa rosso (stop) e un anello gli si allarga attorno seguendo il volume della voce. */
+function MicButton({ listening, level, onPress }: { listening: boolean; level: SharedValue<number>; onPress: () => void }) {
+  const { tokens: t } = useTheme();
+  const ring = useAnimatedStyle(() => ({
+    opacity: listening ? 0.18 + level.value * 0.35 : 0,
+    transform: [{ scale: 1 + level.value * 0.9 }],
+  }));
+  return (
+    <View style={{ width: 38, height: 38, alignItems: "center", justifyContent: "center" }}>
+      <Animated.View
+        pointerEvents="none"
+        style={[{ position: "absolute", width: 38, height: 38, borderRadius: 19, backgroundColor: t.danger }, ring]}
+      />
+      <Pressable
+        onPress={onPress}
+        accessibilityLabel={listening ? "Smetti di dettare" : "Detta un messaggio"}
+        style={{
+          width: 38,
+          height: 38,
+          borderRadius: 19,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: listening ? t.danger : t.selBg,
+        }}
+      >
+        <SymbolView name={listening ? "stop.fill" : "mic.fill"} size={listening ? 14 : 16} weight="bold" tintColor={listening ? "#FFFFFF" : t.selInk} />
+      </Pressable>
+    </View>
+  );
+}
+
 function ChatTab({
   messages,
   input,
@@ -895,6 +1346,15 @@ function ChatTab({
   username,
   onContact,
   onQuickSuggestion,
+  onCardConfirm,
+  onCardCancel,
+  onCardUndo,
+  listening,
+  micLevel,
+  onMic,
+  onVoiceMode,
+  speakingId,
+  onSpeak,
   scrollRef,
   inputRef,
 }: {
@@ -906,6 +1366,15 @@ function ChatTab({
   username: string | null;
   onContact: () => void;
   onQuickSuggestion: (text: string) => void;
+  onCardConfirm: (id: number) => void;
+  onCardCancel: (id: number) => void;
+  onCardUndo: (id: number) => void;
+  listening: boolean;
+  micLevel: SharedValue<number>;
+  onMic: () => void;
+  onVoiceMode: () => void;
+  speakingId: number | null;
+  onSpeak: (id: number, text: string) => void;
   scrollRef: React.RefObject<ScrollView | null>;
   inputRef: React.RefObject<TextInput | null>;
 }) {
@@ -916,7 +1385,7 @@ function ChatTab({
   // Solo il messaggio di benvenuto: schermata d'apertura con le schede.
   const isEmpty = messages.length <= 1 && !isTyping;
   const last = messages[messages.length - 1];
-  const followUps = !isEmpty && !isTyping && last && last.sender === "bot" && last.id !== 0 ? followUpsFor(messages) : [];
+  const followUps = !isEmpty && !isTyping && last && last.sender === "bot" && last.id !== 0 && !last.card ? followUpsFor(messages) : [];
 
   return (
     <>
@@ -927,7 +1396,7 @@ function ChatTab({
         keyboardShouldPersistTaps="handled"
       >
         {isEmpty ? (
-          <Animated.View entering={FadeIn.duration(220)} style={{ alignItems: "center", paddingTop: 8 }}>
+          <Animated.View entering={FadeIn.duration(220)} style={{ alignItems: "center", paddingTop: 64 }}>
             <Orb size={72} pulse />
             <Text
               style={{
@@ -944,7 +1413,7 @@ function ChatTab({
               {"\n"}come posso aiutarti?
             </Text>
             <Text style={{ fontFamily: FONT.semibold, fontSize: 13.5, lineHeight: 19, color: t.sub, textAlign: "center", marginTop: 8 }}>
-              Chiedimi come usare Taskly: liste, condivisione, offline, guida.
+              Dimmi cosa vuoi fare — «aggiungi latte e uova a Spesa» — oppure chiedimi come si usa Taskly.
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 22 }}>
               {QUICK_SUGGESTIONS.map((q) => (
@@ -991,32 +1460,49 @@ function ChatTab({
                   {mine ? null : <Orb size={26} stars={msg.time ? "once" : "off"} />}
                   <View style={{ flexShrink: 1 }}>
                     {mine ? (
-                      <LinearGradient
-                        colors={[t.accent, "#6A43D4"]}
-                        start={{ x: 0, y: 0 }}
-                        end={{ x: 1, y: 1 }}
+                      <View
                         style={{
                           borderRadius: 20,
                           borderBottomRightRadius: 6,
                           paddingHorizontal: 14,
                           paddingVertical: 10,
+                          backgroundColor: t.selBg,
                         }}
                       >
-                        <Text style={{ fontFamily: FONT.bold, color: "#FFFFFF", fontSize: 14.5, lineHeight: 20 }}>{msg.text}</Text>
-                      </LinearGradient>
+                        <Text style={{ fontFamily: FONT.bold, color: t.selInk, fontSize: 14.5, lineHeight: 20 }}>{msg.text}</Text>
+                      </View>
                     ) : (
-                      <View
-                        style={{
-                          borderRadius: 20,
-                          borderBottomLeftRadius: 6,
-                          paddingHorizontal: 14,
-                          paddingVertical: 10,
-                          backgroundColor: botBg,
-                        }}
-                      >
-                        <Text style={{ fontFamily: FONT.semibold, color: t.ink, fontSize: 14.5, lineHeight: 20 }}>{msg.text}</Text>
+                      // Risposta a testo libero, senza fumetto: si legge meglio e pesa meno.
+                      <View style={{ paddingTop: 3 }}>
+                        {msg.text ? <Text style={{ fontFamily: FONT.semibold, color: t.ink, fontSize: 14.5, lineHeight: 21 }}>{msg.text}</Text> : null}
+                        {msg.id !== 0 && msg.text ? (
+                          <Pressable
+                            onPress={() => onSpeak(msg.id, msg.text)}
+                            hitSlop={10}
+                            accessibilityLabel={speakingId === msg.id ? "Ferma la lettura" : "Leggi ad alta voce"}
+                            style={{ alignSelf: "flex-start", marginTop: 6, flexDirection: "row", alignItems: "center", gap: 5 }}
+                          >
+                            <SymbolView
+                              name={speakingId === msg.id ? "stop.circle.fill" : "speaker.wave.2.fill"}
+                              size={15}
+                              weight="semibold"
+                              tintColor={speakingId === msg.id ? t.accent : t.sub}
+                            />
+                            {speakingId === msg.id ? (
+                              <Text style={{ fontFamily: FONT.extrabold, fontSize: 12, color: t.accent }}>Ferma</Text>
+                            ) : null}
+                          </Pressable>
+                        ) : null}
                       </View>
                     )}
+                    {msg.card ? (
+                      <AssistantActionCard
+                        card={msg.card}
+                        onConfirm={() => onCardConfirm(msg.id)}
+                        onCancel={() => onCardCancel(msg.id)}
+                        onUndo={() => onCardUndo(msg.id)}
+                      />
+                    ) : null}
                     {msg.time ? (
                       <Text
                         style={{
@@ -1082,45 +1568,55 @@ function ChatTab({
           marginTop: 6,
           height: 50,
           borderRadius: 25,
-          overflow: "hidden",
           flexDirection: "row",
           alignItems: "center",
           paddingLeft: 18,
           paddingRight: 6,
           gap: 8,
+          // Superficie piena (il vetro su sfondo scuro quasi spariva).
+          backgroundColor: t.surface,
+          borderWidth: 1,
+          borderColor: t.line,
+          shadowColor: "#000",
+          shadowOpacity: t.dark ? 0.35 : 0.1,
+          shadowRadius: 14,
+          shadowOffset: { width: 0, height: 6 },
         }}
       >
-        <GlassSurface
-          style={StyleSheet.absoluteFill}
-          colorScheme={t.dark ? "dark" : "light"}
-          tint={t.dark ? "dark" : "light"}
-          intensity={80}
-        />
         <TextInput
           ref={inputRef}
           value={input}
           onChangeText={onInputChange}
-          placeholder="Scrivi un messaggio..."
+          placeholder={listening ? "Ti ascolto…" : "Scrivi un messaggio..."}
           placeholderTextColor={t.sub}
           onSubmitEditing={onSend}
           returnKeyType="send"
           style={{ flex: 1, fontFamily: FONT.semibold, fontSize: 15, color: t.ink, paddingVertical: 0 }}
         />
-        <Pressable
-          onPress={onSend}
-          disabled={!canSend}
-          accessibilityLabel="Invia"
-          style={{
-            width: 38,
-            height: 38,
-            borderRadius: 19,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: canSend ? t.accent : softBg(t),
-          }}
-        >
-          <SymbolView name="arrow.up" size={17} weight="bold" tintColor={canSend ? "#FFFFFF" : t.sub} />
-        </Pressable>
+        {canSend && !listening ? (
+          <Animated.View key="send" entering={ZoomIn.duration(180)}>
+            <Pressable
+              onPress={onSend}
+              accessibilityLabel="Invia"
+              style={{ width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: t.accent }}
+            >
+              <SymbolView name="arrow.up" size={17} weight="bold" tintColor="#FFFFFF" />
+            </Pressable>
+          </Animated.View>
+        ) : (
+          <Animated.View key="mic" entering={ZoomIn.duration(180)} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            {!listening ? (
+              <Pressable
+                onPress={onVoiceMode}
+                accessibilityLabel="Parla con l'assistente"
+                style={{ width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: t.dark ? "rgba(255,255,255,0.1)" : "rgba(23,23,26,0.07)" }}
+              >
+                <SymbolView name="waveform" size={17} weight="bold" tintColor={t.ink} />
+              </Pressable>
+            ) : null}
+            <MicButton listening={listening} level={micLevel} onPress={onMic} />
+          </Animated.View>
+        )}
       </View>
     </>
   );

@@ -191,7 +191,30 @@ export async function enqueueEditList(params: {
   push({ id: "", type: "listEdit", ...params });
 }
 
+// Liste appena eliminate: una risposta del server partita PRIMA che la DELETE
+// fosse arrivata (backend lento, richieste in coda) può ancora contenerle e,
+// arrivando a coda ormai vuota, le farebbe ricomparire per qualche istante
+// (poi sparire alla fetch dopo, e così via). Si tengono "in lapide" per un
+// po': applyPendingToHome le toglie comunque, anche dopo la conferma.
+const DELETED_LIST_TTL_MS = 2 * 60 * 1000;
+const deletedLists = new Map<number, number>();
+
+function markListDeleted(listId: number): void {
+  deletedLists.set(listId, Date.now() + DELETED_LIST_TTL_MS);
+}
+
+function isListDeleted(listId: number): boolean {
+  const until = deletedLists.get(listId);
+  if (until === undefined) return false;
+  if (Date.now() > until) {
+    deletedLists.delete(listId);
+    return false;
+  }
+  return true;
+}
+
 export async function enqueueDeleteList(listId: number): Promise<void> {
+  markListDeleted(listId);
   const queue = readQueue();
   // Lista creata offline e mai sincronizzata: sparisce senza che il server
   // ne sappia nulla, insieme a tutto ciò che era stato accodato al suo
@@ -264,10 +287,11 @@ export function applyPendingToHome(
   categories: Category[]
 ): { lists: TodoList[]; categories: Category[] } {
   const queue = readQueue();
-  if (queue.length === 0) return { lists, categories };
+  if (queue.length === 0 && deletedLists.size === 0) return { lists, categories };
 
   let nextLists = lists;
   let nextCategories = categories;
+  if (deletedLists.size > 0) nextLists = nextLists.filter((l) => !isListDeleted(l.id));
 
   const findCategory = (id: number | null): Category | null =>
     id === null ? null : nextCategories.find((c) => c.id === id) ?? null;
@@ -464,6 +488,8 @@ async function runQueue(): Promise<void> {
         const attempts = (op.attempts ?? 0) + 1;
         if (attempts >= MAX_SERVER_ERROR_ATTEMPTS) {
           console.warn("syncQueue: operazione scartata dopo troppi errori", op, err);
+          // Eliminazione mai riuscita: la lista esiste ancora sul server.
+          if (op.type === "listDelete") deletedLists.delete(op.listId);
           writeQueue(readQueue().filter((o) => o.id !== op.id));
           queueEpoch++;
           continue;

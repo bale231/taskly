@@ -280,6 +280,21 @@ export default function HomeScreen({ navigation, route }: Props) {
   const loadedUsernameRef = useRef<string | null>(snapshot.username);
   const categoryAlphaLockUntil = useRef(0);
 
+  // L'assistente ha modificato dei dati: liste e categorie si ricaricano in silenzio.
+  useEffect(
+    () =>
+      onUi((event) => {
+        if (event === "dataChanged") {
+          // Con l'utente: aggiorna anche la cache su disco, altrimenti al
+          // prossimo ritorno in Home comparirebbe per un attimo lo stato vecchio.
+          const username = loadedUsernameRef.current ?? snapshot.username ?? undefined;
+          fetchLists(true, username);
+          fetchCategories(true, username);
+        }
+      }),
+    [fetchLists, fetchCategories]
+  );
+
   useFocusEffect(
     useCallback(() => {
       const load = async () => {
@@ -1143,6 +1158,19 @@ export default function HomeScreen({ navigation, route }: Props) {
           collapsable={false}
           style={{ marginHorizontal: -20, marginBottom: 18 }}
         >
+          <Text
+            style={{
+              fontFamily: FONT.black,
+              fontSize: 12,
+              letterSpacing: 0.9,
+              textTransform: "uppercase",
+              color: t.sub,
+              paddingHorizontal: 20,
+              marginBottom: 8,
+            }}
+          >
+            Categorie
+          </Text>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}

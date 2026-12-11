@@ -1,3 +1,4 @@
+import { applyListImportant, applyTodoImportant } from "./importantOverrides";
 import { kv } from "./kv";
 import { clearSiriTokens, syncSiriTokens } from "./siriSync";
 
@@ -122,10 +123,15 @@ export function getCachedUsername(): string | null {
  */
 export function getHomeCache<T>(key: "lists" | "categories", currentUsername: string): T | null {
   if (kv.getString(HOME_CACHE_USERNAME) !== currentUsername) return null;
-  return kv.getJSON<T>(key === "lists" ? HOME_CACHE_LISTS : HOME_CACHE_CATEGORIES);
+  const data = kv.getJSON<T>(key === "lists" ? HOME_CACHE_LISTS : HOME_CACHE_CATEGORIES);
+  // Le scelte "importante" appena fatte vincono su una cache scritta da una
+  // risposta più vecchia (prefetch o fetch partite prima del salvataggio).
+  if (key === "lists" && Array.isArray(data)) return applyListImportant(data as never) as T;
+  return data;
 }
 
 export function setHomeCache(key: "lists" | "categories", data: unknown, username: string): void {
+  if (key === "lists" && Array.isArray(data)) data = applyListImportant(data as never);
   kv.setJSON(key === "lists" ? HOME_CACHE_LISTS : HOME_CACHE_CATEGORIES, data);
   kv.setString(HOME_CACHE_USERNAME, username);
 }
@@ -192,6 +198,9 @@ export function getListTodosCache<T>(listId: number | string): T | null {
 export const getListTodosCacheSync = getListTodosCache;
 
 export function setListTodosCache(listId: number | string, data: unknown): void {
+  // Una risposta vecchia non deve cancellare un "importante" appena deciso.
+  const d = data as { todos?: Array<{ id: number; is_important?: boolean }> } | null;
+  if (d && Array.isArray(d.todos)) data = { ...d, todos: applyTodoImportant(d.todos) };
   listTodosCacheMemory.set(String(listId), data);
   kv.setJSON(`cache:list:${listId}`, data);
   const todos = (data as { todos?: unknown[] } | null)?.todos;

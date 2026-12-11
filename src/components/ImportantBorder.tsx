@@ -2,16 +2,13 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useEffect, useRef, useState } from "react";
 import { type LayoutChangeEvent, StyleSheet, View } from "react-native";
 import Animated, {
-  cancelAnimation,
   Easing,
   runOnJS,
   useAnimatedProps,
   useAnimatedStyle,
+  useFrameCallback,
   useSharedValue,
-  withRepeat,
-  withSequence,
   withTiming,
-  type SharedValue,
 } from "react-native-reanimated";
 import Svg, { Rect } from "react-native-svg";
 import { justToggledImportant } from "../services/importantOverrides";
@@ -20,115 +17,12 @@ const AnimatedRect = Animated.createAnimatedComponent(Rect);
 
 export const IMPORTANT_COLOR = "#F2603A";
 
-const LAYERS = 9; // strati sovrapposti: la luce è più forte al centro e sfuma ai lati
-const TURN_MS = 3600;
-
-/** Un arco di luce: LAYERS tratti traslucidi concentrici (lunghezze crescenti,
- * stesso centro). Sommandosi danno un riflesso morbido, senza estremità nette. */
-function Arc({
-  turn,
-  x,
-  y,
-  w,
-  h,
-  r,
-  perimeter,
-  arc,
-  strokeWidth,
-  color,
-  layerOpacity,
-}: {
-  turn: SharedValue<number>;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  r: number;
-  perimeter: number;
-  arc: number;
-  strokeWidth: number;
-  color: string;
-  layerOpacity: number;
-}) {
-  return (
-    <>
-      {Array.from({ length: LAYERS }, (_, k) => {
-        const len = arc * ((k + 1) / LAYERS);
-        return (
-          <ArcLayer
-            key={k}
-            turn={turn}
-            x={x}
-            y={y}
-            w={w}
-            h={h}
-            r={r}
-            perimeter={perimeter}
-            len={len}
-            arc={arc}
-            strokeWidth={strokeWidth}
-            color={color}
-            opacity={layerOpacity}
-          />
-        );
-      })}
-    </>
-  );
-}
-
-function ArcLayer({
-  turn,
-  x,
-  y,
-  w,
-  h,
-  r,
-  perimeter,
-  len,
-  arc,
-  strokeWidth,
-  color,
-  opacity,
-}: {
-  turn: SharedValue<number>;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  r: number;
-  perimeter: number;
-  len: number;
-  arc: number;
-  strokeWidth: number;
-  color: string;
-  opacity: number;
-}) {
-  const props = useAnimatedProps(() => ({
-    // tutti gli strati condividono il centro: inizio = centro - len/2
-    strokeDashoffset: -(turn.value * perimeter + arc / 2 - len / 2),
-  }));
-  return (
-    <AnimatedRect
-      x={x}
-      y={y}
-      width={w}
-      height={h}
-      rx={r}
-      ry={r}
-      fill="none"
-      stroke={color}
-      strokeOpacity={opacity}
-      strokeWidth={strokeWidth}
-      strokeLinecap="round"
-      strokeDasharray={[len, perimeter - len]}
-      animatedProps={props}
-    />
-  );
-}
+/** Durata di un battito completo (sale e scende). */
+const PULSE_MS = 2200;
 
 /**
- * Bordo "importante": un riflesso lucido e morbido che gira di continuo lungo
- * il perimetro, un filo corallo che respira e un velo di luce sulla
+ * Bordo "importante": un battito leggero e continuo — il filo corallo e un
+ * alone morbido si accendono e si spengono piano, con un velo di luce sulla
  * superficie. Disegnato sopra la card (pointerEvents none).
  */
 export default function ImportantBorder({
@@ -174,27 +68,21 @@ export default function ImportantBorder({
     };
   }, [active, fade]);
   const fadeStyle = useAnimatedStyle(() => ({ opacity: fade.value }));
-  const turn = useSharedValue(0);
   const breath = useSharedValue(0);
 
-  // Le animazioni infinite girano solo mentre il bordo è davvero montato:
-  // nelle liste da 100+ ToDo quasi tutte le righe non sono importanti e non
-  // devono tenere due animazioni attive sul thread UI ciascuna.
+  // Orologio a fotogrammi: il battito è calcolato dal tempo, quindi non
+  // finisce mai (niente ripetizioni che si possono fermare o saltare). Gira
+  // solo mentre il bordo è davvero montato: nelle liste da 100+ ToDo quasi
+  // tutte le righe non sono importanti.
+  const clock = useFrameCallback((info) => {
+    "worklet";
+    const ms = info.timeSinceFirstFrame ?? 0;
+    breath.value = 0.5 - 0.5 * Math.cos((ms / PULSE_MS) * 2 * Math.PI);
+  }, false);
   useEffect(() => {
-    if (!mounted) return;
-    turn.value = withRepeat(withTiming(1, { duration: TURN_MS, easing: Easing.linear }), -1, false);
-    breath.value = withRepeat(
-      withSequence(
-        withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
-        withTiming(0, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
-      ),
-      -1,
-    );
-    return () => {
-      cancelAnimation(turn);
-      cancelAnimation(breath);
-    };
-  }, [mounted, turn, breath]);
+    clock.setActive(mounted);
+    return () => clock.setActive(false);
+  }, [mounted, clock]);
 
   const w = size?.w ?? 0;
   const h = size?.h ?? 0;
@@ -202,10 +90,10 @@ export default function ImportantBorder({
   const rw = Math.max(0, w - inset * 2);
   const rh = Math.max(0, h - inset * 2);
   const r = Math.max(0, radius - inset);
-  const perimeter = 2 * (rw + rh - 4 * r) + 2 * Math.PI * r || 1;
-  const arc = perimeter * 0.3;
 
-  const ringProps = useAnimatedProps(() => ({ strokeOpacity: 0.45 + breath.value * 0.45 }));
+  const ringProps = useAnimatedProps(() => ({ strokeOpacity: 0.4 + breath.value * 0.55 }));
+  const glowProps = useAnimatedProps(() => ({ strokeOpacity: breath.value * 0.28 }));
+  const tintStyle = useAnimatedStyle(() => ({ opacity: 0.55 + breath.value * 0.45 }));
 
   const onLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -217,10 +105,11 @@ export default function ImportantBorder({
   return (
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, fadeStyle]} onLayout={onLayout}>
       {/* tinta corallo: sfuma insieme al bordo */}
-      <View
+      <Animated.View
         style={[
           StyleSheet.absoluteFill,
           { borderRadius: radius, backgroundColor: IMPORTANT_COLOR + (dark ? "36" : "26") },
+          tintStyle,
         ]}
       />
       {/* velo lucido sulla superficie */}
@@ -234,7 +123,7 @@ export default function ImportantBorder({
       </View>
       {size ? (
         <Svg width={w} height={h} style={StyleSheet.absoluteFill}>
-          {/* filo corallo che respira */}
+          {/* filo corallo che pulsa */}
           <AnimatedRect
             x={inset}
             y={inset}
@@ -247,33 +136,18 @@ export default function ImportantBorder({
             strokeWidth={2.4}
             animatedProps={ringProps}
           />
-          {/* bagliore ampio */}
-          <Arc
-            turn={turn}
+          {/* alone che pulsa */}
+          <AnimatedRect
             x={inset}
             y={inset}
-            w={rw}
-            h={rh}
-            r={r}
-            perimeter={perimeter}
-            arc={arc}
-            strokeWidth={8}
-            color={dark ? "#FF9A7A" : "#FF8A66"}
-            layerOpacity={0.05}
-          />
-          {/* riflesso lucido */}
-          <Arc
-            turn={turn}
-            x={inset}
-            y={inset}
-            w={rw}
-            h={rh}
-            r={r}
-            perimeter={perimeter}
-            arc={arc * 0.8}
-            strokeWidth={2.8}
-            color="#FFFFFF"
-            layerOpacity={0.2}
+            width={rw}
+            height={rh}
+            rx={r}
+            ry={r}
+            fill="none"
+            stroke={dark ? "#FF9A7A" : "#FF8A66"}
+            strokeWidth={9}
+            animatedProps={glowProps}
           />
         </Svg>
       ) : null}
