@@ -34,3 +34,17 @@ export function confirmDestructive({
     ], { cancelable: true, onDismiss: () => resolve(false) });
   });
 }
+
+/**
+ * Chiede conferma e, se accettata, esegue `action`. Pensata per le voci dei
+ * menù ⋯: aspetta che il menù nativo si sia chiuso prima di mostrare l'action
+ * sheet, altrimenti iOS lo scarta.
+ */
+export function confirmThen(
+  opts: { message: string; confirmLabel: string; dark?: boolean },
+  action: () => void
+): void {
+  setTimeout(async () => {
+    if (await confirmDestructive(opts)) action();
+  }, 320);
+}

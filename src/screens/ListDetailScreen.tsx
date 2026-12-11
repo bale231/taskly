@@ -46,7 +46,7 @@ import { getListShares } from "../api/sharing";
 import AnimatedCheckbox from "../components/AnimatedCheckbox";
 import BubbleModal from "../components/BubbleModal";
 import { DialogButtons, DialogCard, DialogInput, DialogTitle } from "../components/Dialog";
-import { confirmDestructive } from "../services/confirm";
+import { confirmDestructive, confirmThen } from "../services/confirm";
 import DraggableTodoRow from "../components/DraggableTodoRow";
 import GlassSurface from "../components/GlassSurface";
 import { applyTodoImportant, noteTodoImportant } from "../services/importantOverrides";
@@ -1447,19 +1447,27 @@ export default function ListDetailScreen({ route, navigation }: Props) {
                     type: "action" as const,
                     label: "Azzera tutte le guide",
                     icon: { type: "sfSymbol" as const, name: "arrow.counterclockwise" as const },
-                    onPress: () => {
-                      resetAllTours();
-                      showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
-                    },
+                    onPress: () =>
+                      confirmThen(
+                        { message: "Vuoi azzerare tutte le guide? Riappariranno una per pagina.", confirmLabel: "Azzera guide", dark: t.dark },
+                        () => {
+                          resetAllTours();
+                          showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                        }
+                      ),
                   },
                   {
                     type: "action" as const,
                     label: "Salta tutte le guide",
                     icon: { type: "sfSymbol" as const, name: "forward.end" as const },
-                    onPress: () => {
-                      skipAllTours();
-                      showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
-                    },
+                    onPress: () =>
+                      confirmThen(
+                        { message: "Vuoi saltare tutte le guide? Non ne apparirà più nessuna.", confirmLabel: "Salta guide", dark: t.dark },
+                        () => {
+                          skipAllTours();
+                          showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+                        }
+                      ),
                   },
                 ],
               },

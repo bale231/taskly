@@ -254,8 +254,41 @@ const listTodosCachePending = new Map<string, unknown[]>();
  * aggiorna subito; la scrittura persistita parte una volta sola dopo un
  * breve periodo di inattività.
  */
+// Contatori della Home: quando le ToDo di una lista cambiano (spunta, nuova,
+// eliminata...) anche il riassunto di quella lista nella cache della Home deve
+// cambiare, altrimenti tornando indietro la Home mostra i numeri vecchi e li
+// corregge solo quando arriva la fetch (salto visibile).
+const homeSummaryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const homeSummaryPending = new Map<string, unknown[]>();
+
+function patchHomeListSummary(listId: string): void {
+  const todos = homeSummaryPending.get(listId);
+  homeSummaryPending.delete(listId);
+  if (!todos) return;
+  const lists = kv.getJSON<{ id: number; todos?: unknown[] }[]>(HOME_CACHE_LISTS);
+  if (!Array.isArray(lists)) return;
+  const idx = lists.findIndex((l) => String(l.id) === listId);
+  if (idx === -1) return;
+  const summary = (todos as { id: number; title?: string; text?: string; completed?: boolean; is_important?: boolean }[]).map(
+    (t) => ({ id: t.id, title: t.title, text: t.text, completed: !!t.completed, is_important: !!t.is_important })
+  );
+  const next = lists.slice();
+  next[idx] = { ...lists[idx], todos: summary };
+  kv.setJSON(HOME_CACHE_LISTS, next);
+}
+
 export function updateListTodosCacheTodos(listId: number | string, todos: unknown[]): void {
   const key = String(listId);
+  homeSummaryPending.set(key, todos);
+  const prevSummaryTimer = homeSummaryTimers.get(key);
+  if (prevSummaryTimer) clearTimeout(prevSummaryTimer);
+  homeSummaryTimers.set(
+    key,
+    setTimeout(() => {
+      homeSummaryTimers.delete(key);
+      patchHomeListSummary(key);
+    }, 120)
+  );
   const existingEntry = listTodosCacheMemory.get(key);
   if (existingEntry && typeof existingEntry === "object") {
     listTodosCacheMemory.set(key, { ...(existingEntry as object), todos });

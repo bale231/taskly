@@ -2,8 +2,10 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { AtSign, Check, User } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Animated, Image, Platform, Pressable, Text, View } from "react-native";
+import { fetchAllLists } from "../api/todos";
 import { confirmEmailVerification, getCurrentUserJWT, login } from "../api/auth";
 import BubbleModal from "../components/BubbleModal";
+import LoginGreeting from "../components/LoginGreeting";
 import FloatingLabelInput from "../components/FloatingLabelInput";
 import { AuthButton, AuthCard, AuthDialog, AuthHeader, AuthLink, AuthScreen } from "../components/AuthKit";
 import { useAlert } from "../context/AlertContext";
@@ -95,6 +97,9 @@ export default function LoginScreen({ navigation, route }: Props) {
   // background senza coprire il form.
   const [checkingAuth, setCheckingAuth] = useState(false);
   const [preparingData, setPreparingData] = useState(false);
+  // Saluto Alba/Tramonto mostrato dopo il login mentre si precaricano i dati.
+  const [greeting, setGreeting] = useState<{ name: string; count: number | null; ready: boolean } | null>(null);
+  const greetingResolve = useRef<(() => void) | null>(null);
   const [loginMode, setLoginMode] = useState<"username" | "email">("username");
   const rememberMeScale = useRef(new Animated.Value(1)).current;
 
@@ -221,8 +226,33 @@ export default function LoginScreen({ navigation, route }: Props) {
         // on-demand durante la navigazione successiva. Se fallisce (rete
         // instabile subito dopo il login), si entra comunque: le singole
         // schermate ricadranno sulla propria fetch normale.
+        const rawName = String(user.first_name ?? "").trim() || String(user.username ?? "").trim();
+        const niceName = rawName ? rawName.charAt(0).toUpperCase() + rawName.slice(1) : "";
+        setGreeting({ name: niceName, count: null, ready: false });
         setPreparingData(true);
         await prefetchAll().catch(() => {});
+        // Attività da completare: tutte le ToDo non fatte delle liste non
+        // archiviate (fetchAllLists è già in cache dopo il prefetch).
+        let count: number | null = null;
+        try {
+          const lists = await fetchAllLists();
+          if (Array.isArray(lists)) {
+            count = lists
+              .filter((l: { is_archived?: boolean }) => !l.is_archived)
+              .reduce(
+                (n: number, l: { todos?: { completed: boolean }[] }) =>
+                  n + (l.todos ?? []).filter((t) => !t.completed).length,
+                0
+              );
+          }
+        } catch {
+          // senza conteggio il saluto resta senza sottotitolo
+        }
+        setGreeting({ name: niceName, count, ready: true });
+        // Il saluto resta finché non si tocca "Inizia subito".
+        await new Promise<void>((resolve) => {
+          greetingResolve.current = resolve;
+        });
         setPreparingData(false);
         // reset, non replace: vedi commento sopra in checkAlreadyLoggedIn.
         navigation.reset({ index: 0, routes: [{ name: "Tabs" }] });
@@ -239,6 +269,17 @@ export default function LoginScreen({ navigation, route }: Props) {
 
   const T = LIGHT;
   const logo = Platform.OS === "android" ? require("../../assets/android-logo-theme-light.png") : require("../../assets/logo-theme-light.png");
+
+  if (greeting && preparingData) {
+    return (
+      <LoginGreeting
+        name={greeting.name}
+        count={greeting.count}
+        ready={greeting.ready}
+        onStart={() => greetingResolve.current?.()}
+      />
+    );
+  }
 
   // Schermata di attesa: controllo sessione o precaricamento dati post-login.
   if (checkingAuth || preparingData) {

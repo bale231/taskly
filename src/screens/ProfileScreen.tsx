@@ -36,7 +36,7 @@ import { useTourOnFocus } from "../hooks/useTourOnFocus";
 import { FONT } from "../design/tokens";
 import { navigationRef } from "../navigation/navigationRef";
 import type { RootStackParamList } from "../navigation/types";
-import { confirmDestructive } from "../services/confirm";
+import { confirmDestructive, confirmThen } from "../services/confirm";
 import { getAnyAppCache, setAppCache } from "../services/storage";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Profile">;
@@ -330,6 +330,12 @@ export default function ProfileScreen({ navigation }: Props) {
   };
 
   const handleLogout = async () => {
+    const ok = await confirmDestructive({
+      message: "Vuoi uscire dall'account?",
+      confirmLabel: "Esci",
+      dark: t.dark,
+    });
+    if (!ok) return;
     await logout();
     navigationRef.reset({ index: 0, routes: [{ name: "Login" }] });
   };
@@ -367,19 +373,27 @@ export default function ProfileScreen({ navigation }: Props) {
                 type: "action",
                 label: "Azzera tutte le guide",
                 icon: { type: "sfSymbol", name: "arrow.counterclockwise" },
-                onPress: () => {
-                  resetAllTours();
-                  showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
-                },
+                onPress: () =>
+                  confirmThen(
+                    { message: "Vuoi azzerare tutte le guide? Riappariranno una per pagina.", confirmLabel: "Azzera guide", dark: t.dark },
+                    () => {
+                      resetAllTours();
+                      showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                    }
+                  ),
               },
               {
                 type: "action",
                 label: "Salta tutte le guide",
                 icon: { type: "sfSymbol", name: "forward.end" },
-                onPress: () => {
-                  skipAllTours();
-                  showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
-                },
+                onPress: () =>
+                  confirmThen(
+                    { message: "Vuoi saltare tutte le guide? Non ne apparirà più nessuna.", confirmLabel: "Salta guide", dark: t.dark },
+                    () => {
+                      skipAllTours();
+                      showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+                    }
+                  ),
               },
             ],
           },
@@ -526,10 +540,15 @@ export default function ProfileScreen({ navigation }: Props) {
             color="#A86A00"
             text="Salta tutte le guide"
             chevron
-            onPress={() => {
-              skipAllTours();
-              showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
-            }}
+            onPress={() =>
+              confirmThen(
+                { message: "Vuoi saltare tutte le guide? Non ne apparirà più nessuna.", confirmLabel: "Salta guide", dark: t.dark },
+                () => {
+                  skipAllTours();
+                  showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+                }
+              )
+            }
           />
           <Sep />
           <TourTargetView targetId="profile-guides">
@@ -538,10 +557,15 @@ export default function ProfileScreen({ navigation }: Props) {
             color="#A86A00"
             text="Azzera tutte le guide"
             chevron
-            onPress={() => {
-              resetAllTours();
-              showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
-            }}
+            onPress={() =>
+              confirmThen(
+                { message: "Vuoi azzerare tutte le guide? Riappariranno una per pagina.", confirmLabel: "Azzera guide", dark: t.dark },
+                () => {
+                  resetAllTours();
+                  showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                }
+              )
+            }
           />
           </TourTargetView>
         </View>

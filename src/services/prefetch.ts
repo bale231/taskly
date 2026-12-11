@@ -9,7 +9,7 @@ import {
   fetchListsSortOrder,
   getSelectedCategory,
 } from "../api/todos";
-import { setAppCache, setHomeCache, setListTodosCache } from "./storage";
+import { setAppCache, setHomeCache, setHomePrefs, setListTodosCache, type HomePrefs } from "./storage";
 import { applyPendingToHome, applyPendingToTodos, fetchSettled } from "./syncQueue";
 
 /**
@@ -38,9 +38,17 @@ export async function prefetchAll(): Promise<void> {
   // FASE 1 — essenziale per la Home, in parallelo ma solo 3 richieste:
   // liste, categorie, profilo (già in mano, solo da cachare). È la parte
   // che l'utente aspetta a vista, va scaricata per prima e velocemente.
-  const [lists, categories] = await Promise.all([
+  // Insieme a liste e categorie arrivano anche le preferenze della Home
+  // (ordine liste, ordine categorie, categoria selezionata): senza averle
+  // salvate qui, al primo avvio dopo il login la Home partiva con i valori
+  // di default e li correggeva solo a fetch finita (liste che cambiano
+  // ordine/categoria davanti agli occhi).
+  const [lists, categories, listSort, catAlpha, selected] = await Promise.all([
     fetchSettled(() => fetchAllLists()).catch(() => null),
     fetchSettled(() => fetchAllCategories()).catch(() => null),
+    fetchListsSortOrder().catch(() => null),
+    fetchCategorySortAlpha().catch(() => null),
+    getSelectedCategory().catch(() => null),
   ]);
   // Alla cache va ciò che l'utente vede davvero: i dati del server PIÙ le
   // modifiche ancora in coda. Salvare i dati puri del server cancellava dal
@@ -53,6 +61,21 @@ export async function prefetchAll(): Promise<void> {
   if (lists) setHomeCache("lists", merged.lists, username);
   if (categories) setHomeCache("categories", merged.categories, username);
   setAppCache("profile", user, username);
+
+  // Preferenze della Home: si salvano solo le risposte valide, come fa la Home.
+  const prefsPatch: Partial<HomePrefs> = {};
+  if (listSort !== null && listSort !== undefined) prefsPatch.listSort = listSort;
+  if (catAlpha !== null && catAlpha !== undefined) prefsPatch.categorySortAlpha = catAlpha;
+  if (
+    selected &&
+    Object.prototype.hasOwnProperty.call(selected, "selected_category") &&
+    Array.isArray(categories)
+  ) {
+    const id = selected.selected_category;
+    prefsPatch.selectedCategoryId =
+      id !== null && id !== undefined && merged.categories.some((c: { id: number }) => c.id === id) ? id : null;
+  }
+  if (Object.keys(prefsPatch).length > 0) setHomePrefs(prefsPatch);
 
   // FASE 2 — tutto il resto, A CONCORRENZA LIMITATA (non `Promise.all` a
   // raffica): il backend (PythonAnywhere free tier) ha di fatto un solo

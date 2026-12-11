@@ -1,3 +1,4 @@
+import { confirmThen } from "../services/confirm";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useFocusEffect } from "@react-navigation/native";
 import { SymbolView } from "expo-symbols";
@@ -123,19 +124,27 @@ export default function FriendsScreen({ navigation }: Props) {
                 type: "action",
                 label: "Azzera tutte le guide",
                 icon: { type: "sfSymbol", name: "arrow.counterclockwise" },
-                onPress: () => {
-                  resetAllTours();
-                  showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
-                },
+                onPress: () =>
+                  confirmThen(
+                    { message: "Vuoi azzerare tutte le guide? Riappariranno una per pagina.", confirmLabel: "Azzera guide", dark: t.dark },
+                    () => {
+                      resetAllTours();
+                      showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                    }
+                  ),
               },
               {
                 type: "action",
                 label: "Salta tutte le guide",
                 icon: { type: "sfSymbol", name: "forward.end" },
-                onPress: () => {
-                  skipAllTours();
-                  showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
-                },
+                onPress: () =>
+                  confirmThen(
+                    { message: "Vuoi saltare tutte le guide? Non ne apparirà più nessuna.", confirmLabel: "Salta guide", dark: t.dark },
+                    () => {
+                      skipAllTours();
+                      showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+                    }
+                  ),
               },
             ],
           },

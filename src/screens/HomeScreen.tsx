@@ -50,7 +50,7 @@ import { onUi } from "../services/uiBus";
 import { navigationRef } from "../navigation/navigationRef";
 import type { RootStackParamList } from "../navigation/types";
 import { Button as NativeButton, ContextMenu, Host, RNHostView } from "@expo/ui/swift-ui";
-import { confirmDestructive } from "../services/confirm";
+import { confirmDestructive, confirmThen } from "../services/confirm";
 import { playCreateFeedback, playDeleteFeedback } from "../services/feedback";
 import { syncSiriLists } from "../services/siriSync";
 import { openSupport } from "../services/supportBus";
@@ -1047,19 +1047,27 @@ export default function HomeScreen({ navigation, route }: Props) {
                 type: "action",
                 label: "Azzera tutte le guide",
                 icon: { type: "sfSymbol", name: "arrow.counterclockwise" },
-                onPress: () => {
-                  resetAllTours();
-                  showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
-                },
+                onPress: () =>
+                  confirmThen(
+                    { message: "Vuoi azzerare tutte le guide? Riappariranno una per pagina.", confirmLabel: "Azzera guide", dark: t.dark },
+                    () => {
+                      resetAllTours();
+                      showAlert("success", "Guide azzerate: riappariranno una per pagina alla prossima apertura.");
+                    }
+                  ),
               },
               {
                 type: "action",
                 label: "Salta tutte le guide",
                 icon: { type: "sfSymbol", name: "forward.end" },
-                onPress: () => {
-                  skipAllTours();
-                  showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
-                },
+                onPress: () =>
+                  confirmThen(
+                    { message: "Vuoi saltare tutte le guide? Non ne apparirà più nessuna.", confirmLabel: "Salta guide", dark: t.dark },
+                    () => {
+                      skipAllTours();
+                      showAlert("success", "Guide saltate: non ne apparirà più nessuna. Le rivedi dal menù ⋯ di ogni pagina.");
+                    }
+                  ),
               },
             ],
           },
