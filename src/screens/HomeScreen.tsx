@@ -1,3 +1,5 @@
+import type { SearchBarCommands } from "react-native-screens";
+import { noteTodoImportant } from "../services/importantOverrides";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -142,6 +144,10 @@ export default function HomeScreen({ navigation, route }: Props) {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
   const [searchQuery, setSearchQuery] = useState("");
+  // Comandi della barra di ricerca nativa: serve a chiuderne la tastiera/stato attivo
+  // prima di aprire una lista e al ritorno, altrimenti la Home restava bloccata.
+  const searchBarRef = useRef<SearchBarCommands>(null);
+  const savedSearchRef = useRef<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // Lo scheletro serve solo al primissimo avvio dopo il login, quando non c'è
@@ -293,6 +299,19 @@ export default function HomeScreen({ navigation, route }: Props) {
         }
       }),
     [fetchLists, fetchCategories]
+  );
+
+  // Tornando alla Home si ripristina il testo della ricerca (la ricerca nativa
+  // viene disattivata prima di aprire una lista).
+  useFocusEffect(
+    useCallback(() => {
+      const saved = savedSearchRef.current;
+      if (saved) {
+        savedSearchRef.current = null;
+        setSearchQuery(saved);
+        searchBarRef.current?.setText(saved);
+      }
+    }, [])
   );
 
   useFocusEffect(
@@ -572,7 +591,12 @@ export default function HomeScreen({ navigation, route }: Props) {
   const handleToggleTodoFromPreview = (list: TodoList, todoId: number) => {
     const current = listsRef.current.find((l) => l.id === list.id);
     if (!current) return;
-    const toggled = current.todos.map((x) => (x.id === todoId ? { ...x, completed: !x.completed } : x));
+    // Completare una ToDo importante le toglie "importante".
+    const clearImportant = !!current.todos.find((x) => x.id === todoId && !x.completed && x.is_important);
+    if (clearImportant) noteTodoImportant(todoId, false);
+    const flip = <T extends { id: number; completed: boolean; is_important?: boolean }>(x: T): T =>
+      x.id === todoId ? { ...x, completed: !x.completed, ...(!x.completed ? { is_important: false } : {}) } : x;
+    const toggled = current.todos.map(flip);
     const nextLists = listsRef.current.map((l) => (l.id === list.id ? { ...l, todos: toggled } : l));
     setLists(nextLists);
     persistHome(nextLists, null);
@@ -582,7 +606,7 @@ export default function HomeScreen({ navigation, route }: Props) {
     if (cached?.todos) {
       updateListTodosCacheTodos(
         list.id,
-        cached.todos.map((x) => (x.id === todoId ? { ...x, completed: !x.completed } : x))
+        cached.todos.map(flip)
       );
     }
     enqueueToggleTodo(todoId).then(processQueue);
@@ -964,8 +988,13 @@ export default function HomeScreen({ navigation, route }: Props) {
       title: showArchived ? "Archivio" : "Le tue liste",
       headerSearchBarOptions: {
         placeholder: "Cerca liste e ToDo",
+        ref: searchBarRef,
         placement: "stacked",
         hideWhenScrolling: false,
+        // Con la ricerca attiva la barra del titolo non deve sparire (iOS 26):
+        // al ritorno da una lista lasciava uno strato che bloccava i tocchi.
+        hideNavigationBar: false,
+        obscureBackground: false,
         autoCapitalize: "none",
         onChangeText: (e: { nativeEvent: { text: string } }) => setSearchQuery(e.nativeEvent.text),
         onCancelButtonPress: () => setSearchQuery(""),
@@ -1131,6 +1160,11 @@ export default function HomeScreen({ navigation, route }: Props) {
       toggleSelected(list.id);
       return;
     }
+    // La ricerca nativa va DISATTIVATA prima del push (blur non basta: lo stato
+    // "attivo" restava e al ritorno bloccava i tocchi sulle card). Il testo
+    // cercato si ripristina quando la Home torna in primo piano.
+    if (searchQuery.trim()) savedSearchRef.current = searchQuery;
+    searchBarRef.current?.cancelSearch();
     navigation.navigate("ListDetail", {
       listId: list.id,
       todosCount: list.todos.length,

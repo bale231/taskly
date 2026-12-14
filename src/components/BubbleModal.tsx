@@ -173,7 +173,7 @@ export default function BubbleModal({
         {/* Gli sheet in basso salgono sopra la tastiera (campi di testo
             dentro lo sheet: Nuova lista, Cerca amici...). */}
         <KeyboardAvoidingView
-          enabled={variant === "bottom"}
+          enabled={variant !== "popover"}
           behavior={Platform.OS === "ios" ? "padding" : undefined}
           style={{ width: "100%", alignItems: variant === "popover" ? "flex-end" : "center", justifyContent: "flex-end" }}
           pointerEvents="box-none"

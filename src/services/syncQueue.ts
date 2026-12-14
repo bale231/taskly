@@ -376,7 +376,11 @@ export function applyPendingToTodos(listId: number | string, todos: Todo[]): Tod
         }
         break;
       case "toggle":
-        next = next.map((t) => (t.id === op.todoId ? { ...t, completed: !t.completed } : t));
+        next = next.map((t) =>
+          t.id === op.todoId
+            ? { ...t, completed: !t.completed, ...(!t.completed && "is_important" in t ? { is_important: false } : {}) }
+            : t
+        );
         break;
       case "delete":
         next = next.filter((t) => t.id !== op.todoId);

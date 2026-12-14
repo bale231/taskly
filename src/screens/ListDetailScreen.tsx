@@ -703,7 +703,8 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   const pendingDeleteRef = useRef<{ todo: Todo; index: number } | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // «Annulla» dopo aver segnato una ToDo come completata (stesso popup dell'elimina).
-  const [pendingComplete, setPendingComplete] = useState<{ id: number; title: string } | null>(null);
+  const handleImportantRef = useRef<(todo: Todo) => void>(() => {});
+  const [pendingComplete, setPendingComplete] = useState<{ id: number; title: string; wasImportant?: boolean } | null>(null);
   const completeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(!!initialSearch);
@@ -720,19 +721,16 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     }
   }, [searchOpen]);
 
-  // Col back gesture/hardware, se la ricerca è aperta va chiusa prima
-  // (tastiera compresa) invece di uscire subito dalla schermata: un secondo
-  // back, a ricerca già chiusa, torna alla Home come di consueto.
+  // Il back torna SUBITO alla Home anche con la ricerca aperta: niente
+  // blocco dell'uscita (con lo stack nativo il gesto è già stato eseguito dal
+  // sistema e annullarlo a posteriori lasciava la Home senza tocchi). La
+  // ricerca si chiude da sola, in background, perché la schermata si smonta;
+  // qui basta far sparire la tastiera mentre si esce.
   useEffect(() => {
-    const unsubscribe = navigation.addListener("beforeRemove", (e) => {
-      if (!searchOpen) return;
-      e.preventDefault();
+    return navigation.addListener("beforeRemove", () => {
       Keyboard.dismiss();
-      setSearchOpen(false);
-      setSearchQuery("");
     });
-    return unsubscribe;
-  }, [navigation, searchOpen]);
+  }, [navigation]);
 
   // Un tap fuori dalla barra (o l'inizio di uno scroll) chiude SOLO la
   // tastiera, non la ricerca: chiudere la ricerca azzererebbe anche il
@@ -967,7 +965,16 @@ export default function ListDetailScreen({ route, navigation }: Props) {
           const { pageX, pageY } = event.nativeEvent;
           particleBurstRef.current?.trigger(pageX, pageY);
         }
-        const updated = prev.map((t) => (t.id === todoId ? { ...t, completed: !t.completed } : t));
+        // Completare una ToDo importante le toglie "importante" (resta in cima
+        // solo ciò che è ancora da fare): lo stesso fa il server al toggle.
+        const clearImportant = !wasCompleted && !!prev.find((t) => t.id === todoId)?.is_important;
+        if (clearImportant) noteTodoImportant(todoId, false);
+        const toggled = prev.map((t) =>
+          t.id === todoId ? { ...t, completed: !t.completed, ...(clearImportant ? { is_important: false } : {}) } : t
+        );
+        const updated = clearImportant
+          ? importantFirst(toggled).map((x, i) => ({ ...x, _originalIndex: i }))
+          : toggled;
         const sorted = sortOption === "completed" ? sortTodos(updated, "completed") : updated;
         updateListTodosCacheTodos(listId, sorted);
         return sorted;
@@ -976,7 +983,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
       if (completeTimerRef.current) clearTimeout(completeTimerRef.current);
       const target = todosRef.current.find((x) => x.id === todoId);
       if (target && !target.completed) {
-        setPendingComplete({ id: todoId, title: target.title });
+        setPendingComplete({ id: todoId, title: target.title, wasImportant: !!target.is_important });
         completeTimerRef.current = setTimeout(() => setPendingComplete(null), UNDO_MS);
       } else {
         setPendingComplete(null);
@@ -988,10 +995,13 @@ export default function ListDetailScreen({ route, navigation }: Props) {
   const handleUndoComplete = useCallback(() => {
     if (!pendingComplete) return;
     const id = pendingComplete.id;
+    const wasImportant = pendingComplete.wasImportant;
     if (completeTimerRef.current) clearTimeout(completeTimerRef.current);
     setPendingComplete(null);
     // Riapre la ToDo: stessa via del tocco sul cerchio (l'evento serve solo per le particelle di chi completa).
     handleToggle(id, { nativeEvent: { pageX: 0, pageY: 0 } } as unknown as GestureResponderEvent);
+    // Annullando, la ToDo torna anche importante se lo era.
+    if (wasImportant) handleImportantRef.current({ id, is_important: false } as Todo);
   }, [pendingComplete, handleToggle]);
 
   useEffect(
@@ -1129,6 +1139,8 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     },
     [listId, showAlert]
   );
+
+  handleImportantRef.current = handleImportant;
 
   const handleCopyTodo = useCallback(
     async (todo: Todo) => {

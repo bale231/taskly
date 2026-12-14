@@ -4,7 +4,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { proactiveTokenRefresh } from "./src/api/auth";
@@ -22,6 +22,14 @@ import RootNavigator from "./src/navigation/RootNavigator";
 import { prefetchAll } from "./src/services/prefetch";
 import { isMigrated, migrateFromAsyncStorage } from "./src/services/kv";
 import { clearSessionTokensIfNeeded } from "./src/services/storage";
+
+// Barra nativa (UIToolbar, Liquid Glass su iOS 26) con il tasto «chiudi la
+// tastiera» su ogni campo di testo dell'app: modali e ricerca nativa compresi.
+if (Platform.OS === "ios") {
+  try {
+    require("./modules/keyboard-accessory/src/KeyboardAccessoryModule").default.install();
+  } catch {}
+}
 
 // Lo splash NATIVO resta visibile finché non parte LaunchAnimation (l'icona
 // che si ricompone, a tutto schermo sopra la prima schermata): è lei a
