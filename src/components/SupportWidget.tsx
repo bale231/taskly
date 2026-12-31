@@ -55,6 +55,7 @@ import { useNetwork } from "../context/NetworkContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTour } from "../context/TourContext";
 import TourTargetView from "./TourTargetView";
+import AssistantMascot from "./AssistantMascot";
 import { FONT, type Tokens } from "../design/tokens";
 import { onOpenSupport } from "../services/supportBus";
 import {
@@ -69,6 +70,8 @@ import {
 import { getAnyAppCache } from "../services/storage";
 import GlassSurface from "./GlassSurface";
 import { Button as NativeButton, Host, Menu } from "@expo/ui/swift-ui";
+import BottomFade from "./BottomFade";
+import IslandGlassView from "../../modules/island-glass/src/IslandGlassView";
 import { buttonBorderShape, buttonStyle, controlSize, labelStyle } from "@expo/ui/swift-ui/modifiers";
 import PaperBackdrop from "./PaperBackdrop";
 import AssistantActionCard, { ACTION_UNDO_MS, type ActionCardState } from "./AssistantActionCard";
@@ -81,6 +84,8 @@ interface ChatMessage {
   id: number;
   text: string;
   sender: "user" | "bot";
+  /** Riga di servizio («Risposta interrotta»): non va nella cronologia inviata al modello. */
+  note?: boolean;
   /** "HH:MM" di invio; assente per le chat ripristinate dalla cronologia. */
   time?: string;
   /** Azioni che l'assistente ha fatto (o propone) con questo messaggio. */
@@ -163,73 +168,17 @@ function OnlineDot({ color, active }: { color: string; active: boolean }) {
   );
 }
 
-/**
- * Sfera dell'assistente: gradiente viola-blu con le scintille.
- * - `pulse`: respira e mette un alone che pulsa (schermata d'apertura).
- * - `stars`: le tre stelle si animano, una alla volta — "once" per qualche
- *   secondo (quando arriva una risposta), "loop" finché serve (sta scrivendo).
- */
-function Orb({
-  size = 38,
-  symbol = "sparkles",
-  pulse = false,
-  stars = "off",
-}: {
-  size?: number;
-  symbol?: SFSymbol;
-  pulse?: boolean;
-  stars?: "off" | "once" | "loop";
-}) {
-  const [starsOn, setStarsOn] = useState(stars !== "off");
-  useEffect(() => {
-    setStarsOn(stars !== "off");
-    if (stars !== "once") return;
-    const id = setTimeout(() => setStarsOn(false), 2400);
-    return () => clearTimeout(id);
-  }, [stars]);
-
-  const breathe = useSharedValue(1);
-  useEffect(() => {
-    if (!pulse) return;
-    breathe.value = withRepeat(withSequence(withTiming(1.07, { duration: 900 }), withTiming(1, { duration: 900 })), -1, false);
-  }, [pulse, breathe]);
-  const breatheStyle = useAnimatedStyle(() => ({ transform: [{ scale: breathe.value }] }));
-
+/** Sfera dell'intestazione nella scheda contatti (nell'assistente c'è l'omino). */
+function Orb({ size = 38, symbol }: { size?: number; symbol: SFSymbol }) {
   return (
-    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-      {pulse ? (
-        <>
-          <PulseRing size={size} color="#8B6BEA" />
-          <PulseRing size={size} color="#8B6BEA" delay={850} />
-        </>
-      ) : null}
-      <Animated.View style={pulse ? breatheStyle : undefined}>
-        <LinearGradient
-          colors={["#9C7BFF", "#6A43D4", "#2F5FE3"]}
-          start={{ x: 0.2, y: 0 }}
-          end={{ x: 0.9, y: 1 }}
-          style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }}
-        >
-          <SymbolView
-            name={symbol}
-            size={size * 0.5}
-            weight="semibold"
-            tintColor="#FFFFFF"
-            animationSpec={
-              starsOn
-                ? {
-                    effect: { type: "bounce" },
-                    variableAnimationSpec: { iterative: true, reversing: true },
-                    repeating: stars === "loop" || stars === "once",
-                    repeatCount: stars === "once" ? 3 : undefined,
-                    speed: 1,
-                  }
-                : undefined
-            }
-          />
-        </LinearGradient>
-      </Animated.View>
-    </View>
+    <LinearGradient
+      colors={["#9C7BFF", "#6A43D4", "#2F5FE3"]}
+      start={{ x: 0.2, y: 0 }}
+      end={{ x: 0.9, y: 1 }}
+      style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center" }}
+    >
+      <SymbolView name={symbol} size={size * 0.5} weight="semibold" tintColor="#FFFFFF" />
+    </LinearGradient>
   );
 }
 
@@ -252,6 +201,12 @@ const PURPLE_DARK = { fg: "#B497FF", bg: "#2A2142" };
 let messageIdCounter = 1;
 
 /** Campo di testo/superficie neutra sopra il vetro (input, bolle, pillole). */
+// L'isoletta della chat: staccata dai bordi, come in 3logiS ma più morbida.
+const ISLAND_GAP = 8;
+const ISLAND_RADIUS = 34;
+const ISLAND_MIN_H = 80;
+const COMPOSER_BUTTON = { width: 52, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center" } as const;
+
 function softBg(t: Tokens) {
   return t.dark ? "rgba(255,255,255,0.08)" : "rgba(23,23,26,0.05)";
 }
@@ -277,6 +232,9 @@ export default function SupportWidget() {
   const [shouldRender, setShouldRender] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("ai");
   const [keyboardUp, setKeyboardUp] = useState(false);
+  // Le pagine sfumano in entrata solo quando si cambia scheda: all'apertura sale
+  // già il foglio, e il vetro dell'isoletta montato a opacità zero resta spento.
+  const [tabsAnimate, setTabsAnimate] = useState(false);
   const [username, setUsername] = useState<string | null>(null);
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
@@ -347,6 +305,15 @@ export default function SupportWidget() {
   // L'assistente si apre dal pulsante nell'intestazione delle schermate
   // (vedi supportBus): qui non c'è un pulsante flottante.
   useEffect(() => onOpenSupport(() => setIsOpen(true)), []);
+
+  useEffect(() => {
+    if (!shouldRender) return;
+    const timer = setTimeout(() => setTabsAnimate(true), 600);
+    return () => {
+      clearTimeout(timer);
+      setTabsAnimate(false);
+    };
+  }, [shouldRender]);
 
   const sheetStyle = useAnimatedStyle(() => ({ transform: [{ translateY: translateY.value }] }));
   const backdropStyle = useAnimatedStyle(() => ({ opacity: backdropOpacity.value }));
@@ -788,17 +755,46 @@ export default function SupportWidget() {
   const lastCardMsgId = useRef<number | null>(null);
 
   /** Invia il testo e ritorna la risposta dell'assistente (null se non è partito). */
+  /** La domanda scritta che sta aspettando risposta (per poterla fermare). */
+  const pending = useRef<{ controller: AbortController; msgId: number; text: string } | null>(null);
+
+  /** Smette di aspettare la risposta: quello che arriva dopo viene ignorato. */
+  const abandonPending = () => {
+    const p = pending.current;
+    if (!p) return null;
+    pending.current = null;
+    p.controller.abort();
+    setIsTyping(false);
+    return p;
+  };
+
+  /** Tasto stop. Se il campo è vuoto la domanda ci torna, pronta da correggere. */
+  const stopReply = () => {
+    const p = abandonPending();
+    if (!p) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const restore = !chatInput.trim();
+    if (restore) setChatInput(p.text);
+    setChatMessages((prev) => (restore ? prev.filter((m) => m.id !== p.msgId) : prev));
+    appendMessage({ id: messageIdCounter++, text: "Risposta interrotta", sender: "bot", note: true });
+  };
+
   const sendText = async (text: string): Promise<string | null> => {
     const trimmed = text.trim();
     if (!trimmed || isTyping) return null;
     lastCardMsgId.current = null;
 
-    appendMessage({ id: messageIdCounter++, text: trimmed, sender: "user", time: nowTime() });
+    const request = { controller: new AbortController(), msgId: messageIdCounter++, text: trimmed };
+    pending.current = request;
+    // Vero se nel frattempo è stata fermata (o si è cambiata chat).
+    const stopped = () => pending.current !== request;
+
+    appendMessage({ id: request.msgId, text: trimmed, sender: "user", time: nowTime() });
     setChatInput("");
     setIsTyping(true);
 
     const history: ConversationMessage[] = chatMessages
-      .filter((m) => m.id !== 0)
+      .filter((m) => m.id !== 0 && !m.note)
       .map((m) => ({ role: m.sender === "user" ? "user" : "assistant", content: m.text }));
 
     try {
@@ -810,8 +806,10 @@ export default function SupportWidget() {
           trimmed,
           history,
           conversationId,
-          listId && listId > 0 ? { list_id: listId } : undefined
+          listId && listId > 0 ? { list_id: listId } : undefined,
+          request.controller.signal
         );
+        if (stopped()) return null;
         const botId = messageIdCounter++;
         const actions = response.actions ?? [];
         appendMessage({
@@ -828,6 +826,7 @@ export default function SupportWidget() {
         // rimanda, così gli scambi successivi finiscono nella stessa
         // conversazione invece di crearne una per ognuno.
         if (response.conversation_id) setConversationId(response.conversation_id);
+        pending.current = null;
         setIsTyping(false);
         return response.reply;
       }
@@ -837,8 +836,11 @@ export default function SupportWidget() {
       // se fosse offline, invece di mostrare un errore all'utente.
     }
 
+    if (stopped()) return null;
     const fallback = getAIResponse(trimmed);
     await new Promise((r) => setTimeout(r, 300));
+    if (stopped()) return null;
+    pending.current = null;
     appendMessage({ id: messageIdCounter++, text: fallback, sender: "bot", time: nowTime() });
     setIsTyping(false);
     return fallback;
@@ -858,6 +860,7 @@ export default function SupportWidget() {
       chatInputRef.current?.focus();
       return;
     }
+    abandonPending();
     setChatMessages([WELCOME_MESSAGE]);
     setConversationId(null);
     setChatInput("");
@@ -879,6 +882,7 @@ export default function SupportWidget() {
   };
 
   const handleSelectConversation = async (id: number) => {
+    abandonPending();
     setIsLoadingHistory(true);
     try {
       const detail = await fetchConversation(id);
@@ -955,7 +959,7 @@ export default function SupportWidget() {
             <PaperBackdrop />
           </View>
 
-          <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: keyboardUp ? 8 : insets.bottom + 4 }}>
+          <View style={{ flex: 1, paddingTop: insets.top }}>
             {/* Trascinando maniglia e intestazione verso il basso il pannello
                 segue il dito e si chiude (soglia o scatto), come uno sheet nativo. */}
             <View {...sheetPan.panHandlers}>
@@ -983,7 +987,7 @@ export default function SupportWidget() {
               }}
             >
               <Animated.View key={`orb-${activeTab}`} entering={ZoomIn.duration(240)}>
-                <Orb size={38} symbol={activeTab === "ai" ? "sparkles" : "envelope.fill"} />
+                {activeTab === "ai" ? <AssistantMascot size={46} /> : <Orb size={38} symbol="envelope.fill" />}
               </Animated.View>
               <View style={{ flex: 1 }}>
                 <Animated.Text
@@ -1063,7 +1067,7 @@ export default function SupportWidget() {
             <View style={{ flex: 1, overflow: "hidden" }}>
             <Animated.View
               key={activeTab}
-              entering={(activeTab === "ai" ? FadeInLeft : FadeInRight).duration(280).easing(Easing.out(Easing.cubic))}
+              entering={tabsAnimate ? (activeTab === "ai" ? FadeInLeft : FadeInRight).duration(280).easing(Easing.out(Easing.cubic)) : undefined}
               exiting={(activeTab === "ai" ? FadeOutLeft : FadeOutRight).duration(200)}
               style={StyleSheet.absoluteFill}
             >
@@ -1074,6 +1078,7 @@ export default function SupportWidget() {
                   input={chatInput}
                   onInputChange={setChatInput}
                   onSend={() => sendText(chatInput)}
+                  onStop={stopReply}
                   isTyping={isTyping}
                   username={username}
                   onContact={() => setActiveTab("contact")}
@@ -1089,18 +1094,22 @@ export default function SupportWidget() {
                   onSpeak={toggleSpeak}
                   scrollRef={scrollRef}
                   inputRef={chatInputRef}
+                  keyboardUp={keyboardUp}
+                  fadesIn={tabsAnimate}
                 />
                 </TourTargetView>
               ) : (
-                <ContactTab
-                  requestType={requestType}
-                  onRequestTypeChange={setRequestType}
-                  subject={subject}
-                  onSubjectChange={setSubject}
-                  message={contactMessage}
-                  onMessageChange={setContactMessage}
-                  onSend={handleSendContact}
-                />
+                <View style={{ flex: 1, paddingBottom: keyboardUp ? 8 : insets.bottom + 4 }}>
+                  <ContactTab
+                    requestType={requestType}
+                    onRequestTypeChange={setRequestType}
+                    subject={subject}
+                    onSubjectChange={setSubject}
+                    message={contactMessage}
+                    onMessageChange={setContactMessage}
+                    onSend={handleSendContact}
+                  />
+                </View>
               )}
             </Animated.View>
             </View>
@@ -1463,24 +1472,24 @@ function MicButton({ listening, level, onPress }: { listening: boolean; level: S
     transform: [{ scale: 1 + level.value * 0.9 }],
   }));
   return (
-    <View style={{ width: 38, height: 38, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ width: 52, height: 52, alignItems: "center", justifyContent: "center" }}>
       <Animated.View
         pointerEvents="none"
-        style={[{ position: "absolute", width: 38, height: 38, borderRadius: 19, backgroundColor: t.danger }, ring]}
+        style={[{ position: "absolute", width: 52, height: 52, borderRadius: 26, backgroundColor: t.danger }, ring]}
       />
       <Pressable
         onPress={onPress}
         accessibilityLabel={listening ? "Smetti di dettare" : "Detta un messaggio"}
         style={{
-          width: 38,
-          height: 38,
-          borderRadius: 19,
+          width: 52,
+          height: 52,
+          borderRadius: 26,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor: listening ? t.danger : t.selBg,
         }}
       >
-        <SymbolView name={listening ? "stop.fill" : "mic.fill"} size={listening ? 14 : 16} weight="bold" tintColor={listening ? "#FFFFFF" : t.selInk} />
+        <SymbolView name={listening ? "stop.fill" : "mic.fill"} size={listening ? 17 : 20} weight="bold" tintColor={listening ? "#FFFFFF" : t.selInk} />
       </Pressable>
     </View>
   );
@@ -1491,6 +1500,7 @@ function ChatTab({
   input,
   onInputChange,
   onSend,
+  onStop,
   isTyping,
   username,
   onContact,
@@ -1506,11 +1516,14 @@ function ChatTab({
   onSpeak,
   scrollRef,
   inputRef,
+  keyboardUp,
+  fadesIn,
 }: {
   messages: ChatMessage[];
   input: string;
   onInputChange: (v: string) => void;
   onSend: () => void;
+  onStop: () => void;
   isTyping: boolean;
   username: string | null;
   onContact: () => void;
@@ -1526,6 +1539,9 @@ function ChatTab({
   onSpeak: (id: number, text: string) => void;
   scrollRef: React.RefObject<ScrollView | null>;
   inputRef: React.RefObject<TextInput | null>;
+  keyboardUp: boolean;
+  /** La pagina sta entrando in dissolvenza (cambio scheda). */
+  fadesIn: boolean;
 }) {
   const { tokens: t } = useTheme();
   const botBg = t.dark ? "rgba(255,255,255,0.08)" : softBg(t);
@@ -1534,19 +1550,32 @@ function ChatTab({
   // Solo il messaggio di benvenuto: schermata d'apertura con le schede.
   const isEmpty = messages.length <= 1 && !isTyping;
   const last = messages[messages.length - 1];
-  const followUps = !isEmpty && !isTyping && last && last.sender === "bot" && last.id !== 0 && !last.card ? followUpsFor(messages) : [];
+  // ── L'isoletta in fondo ──
+  const [islandH, setIslandH] = useState(ISLAND_MIN_H);
+  // Il vetro nasce spento se montato mentre la pagina sfuma in entrata: in quel
+  // caso lo si monta a dissolvenza finita.
+  const [glassOn, setGlassOn] = useState(!fadesIn);
+  useEffect(() => {
+    if (glassOn) return;
+    const timer = setTimeout(() => setGlassOn(true), 600);
+    return () => clearTimeout(timer);
+  }, [glassOn]);
+
+  const followUps = !isEmpty && !isTyping && last && last.sender === "bot" && last.id !== 0 && !last.card && !last.note ? followUpsFor(messages) : [];
 
   return (
     <>
       <ScrollView
         ref={scrollRef}
         style={{ flex: 1 }}
-        contentContainerStyle={{ paddingHorizontal: 18, paddingVertical: 10, gap: 10 }}
+        // I messaggi scorrono sotto il vetro e in fondo si fermano sopra l'isoletta.
+        contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 10, paddingBottom: islandH + ISLAND_GAP + 12, gap: 10 }}
+        scrollIndicatorInsets={{ bottom: islandH + ISLAND_GAP }}
         keyboardShouldPersistTaps="handled"
       >
         {isEmpty ? (
-          <Animated.View entering={FadeIn.duration(220)} style={{ alignItems: "center", paddingTop: 64 }}>
-            <Orb size={72} pulse />
+          <Animated.View entering={FadeIn.duration(220)} style={{ alignItems: "center", paddingTop: 20 }}>
+            <AssistantMascot size={150} />
             <Text
               style={{
                 fontFamily: FONT.black,
@@ -1555,7 +1584,7 @@ function ChatTab({
                 lineHeight: 29,
                 color: t.ink,
                 textAlign: "center",
-                marginTop: 16,
+                marginTop: 8,
               }}
             >
               {username ? `Ciao ${username},` : "Ciao!"}
@@ -1594,6 +1623,17 @@ function ChatTab({
           <>
             {messages.map((msg) => {
               const mine = msg.sender === "user";
+              if (msg.note) {
+                return (
+                  <Animated.Text
+                    key={msg.id}
+                    entering={FadeIn.duration(200)}
+                    style={{ alignSelf: "center", fontFamily: FONT.bold, fontSize: 12, color: t.sub }}
+                  >
+                    {msg.text}
+                  </Animated.Text>
+                );
+              }
               return (
                 <Animated.View
                   key={msg.id}
@@ -1606,7 +1646,7 @@ function ChatTab({
                     gap: 8,
                   }}
                 >
-                  {mine ? null : <Orb size={26} stars={msg.time ? "once" : "off"} />}
+                  {mine ? null : <AssistantMascot size={32} />}
                   <View style={{ flexShrink: 1 }}>
                     {mine ? (
                       <View
@@ -1677,7 +1717,7 @@ function ChatTab({
                 exiting={FadeOut.duration(150)}
                 style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, alignSelf: "flex-start" }}
               >
-                <Orb size={26} stars="loop" />
+                <AssistantMascot size={32} />
                 <View
                   style={{
                     borderRadius: 20,
@@ -1710,28 +1750,42 @@ function ChatTab({
         )}
       </ScrollView>
 
-      {/* Composer: pillola di vetro con invio tondo */}
+      <BottomFade height={islandH + ISLAND_GAP + 36} />
+
+      {/* Composer: isoletta di vetro che segue la forma del telefono e cresce fino a 5 righe */}
       <View
+        onLayout={(e) => {
+          const h = Math.round(e.nativeEvent.layout.height);
+          if (h === islandH) return;
+          setIslandH(h);
+          if (!isEmpty) setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 30);
+        }}
         style={{
-          marginHorizontal: 14,
-          marginTop: 6,
-          height: 50,
-          borderRadius: 25,
+          position: "absolute",
+          left: ISLAND_GAP,
+          right: ISLAND_GAP,
+          bottom: ISLAND_GAP,
+          minHeight: ISLAND_MIN_H,
           flexDirection: "row",
-          alignItems: "center",
-          paddingLeft: 18,
-          paddingRight: 6,
+          // I tasti restano in basso mentre il campo si allunga.
+          alignItems: "flex-end",
+          paddingLeft: 24,
+          paddingRight: 14,
+          paddingVertical: 14,
           gap: 8,
-          // Superficie piena (il vetro su sfondo scuro quasi spariva).
-          backgroundColor: t.surface,
-          borderWidth: 1,
-          borderColor: t.line,
-          shadowColor: "#000",
-          shadowOpacity: t.dark ? 0.35 : 0.1,
-          shadowRadius: 14,
-          shadowOffset: { width: 0, height: 6 },
         }}
       >
+        {glassOn ? (
+          <IslandGlassView
+            maxRadius={ISLAND_RADIUS}
+            screenGap={ISLAND_GAP}
+            atScreenEdge={!keyboardUp}
+            dark={t.dark}
+            // Un filo di bianco: sullo sfondo scuro il vetro puro quasi spariva.
+            tint={t.dark ? "rgba(255,255,255,0.07)" : "rgba(255,255,255,0.35)"}
+            style={StyleSheet.absoluteFill}
+          />
+        ) : null}
         <TextInput
           ref={inputRef}
           value={input}
@@ -1740,27 +1794,42 @@ function ChatTab({
           placeholderTextColor={t.sub}
           onSubmitEditing={onSend}
           returnKeyType="send"
-          style={{ flex: 1, fontFamily: FONT.semibold, fontSize: 15, color: t.ink, paddingVertical: 0 }}
+          multiline
+          // Invio spedisce, come prima: non va a capo.
+          submitBehavior="blurAndSubmit"
+          style={{
+            flex: 1,
+            fontFamily: FONT.semibold,
+            fontSize: 17,
+            lineHeight: 23,
+            color: t.ink,
+            paddingTop: 14.5,
+            paddingBottom: 14.5,
+            minHeight: 52,
+            maxHeight: 5 * 23 + 29,
+          }}
         />
-        {canSend && !listening ? (
+        {isTyping && !listening ? (
+          <Animated.View key="stop" entering={ZoomIn.duration(180)}>
+            <Pressable onPress={onStop} accessibilityLabel="Ferma la risposta" style={[COMPOSER_BUTTON, { backgroundColor: t.selBg }]}>
+              <SymbolView name="stop.fill" size={17} weight="bold" tintColor={t.selInk} />
+            </Pressable>
+          </Animated.View>
+        ) : canSend && !listening ? (
           <Animated.View key="send" entering={ZoomIn.duration(180)}>
-            <Pressable
-              onPress={onSend}
-              accessibilityLabel="Invia"
-              style={{ width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: t.accent }}
-            >
-              <SymbolView name="arrow.up" size={17} weight="bold" tintColor="#FFFFFF" />
+            <Pressable onPress={onSend} accessibilityLabel="Invia" style={[COMPOSER_BUTTON, { backgroundColor: t.accent }]}>
+              <SymbolView name="arrow.up" size={21} weight="bold" tintColor="#FFFFFF" />
             </Pressable>
           </Animated.View>
         ) : (
-          <Animated.View key="mic" entering={ZoomIn.duration(180)} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Animated.View key="mic" entering={ZoomIn.duration(180)} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             {!listening ? (
               <Pressable
                 onPress={onVoiceMode}
                 accessibilityLabel="Parla con l'assistente"
-                style={{ width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: t.dark ? "rgba(255,255,255,0.1)" : "rgba(23,23,26,0.07)" }}
+                style={[COMPOSER_BUTTON, { backgroundColor: t.dark ? "rgba(255,255,255,0.1)" : "rgba(23,23,26,0.07)" }]}
               >
-                <SymbolView name="waveform" size={17} weight="bold" tintColor={t.ink} />
+                <SymbolView name="waveform" size={21} weight="bold" tintColor={t.ink} />
               </Pressable>
             ) : null}
             <MicButton listening={listening} level={micLevel} onPress={onMic} />

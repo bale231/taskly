@@ -59,10 +59,13 @@ export async function sendAIChatMessage(
   message: string,
   conversationHistory: ConversationMessage[],
   conversationId?: number | null,
-  context?: AIChatContext
+  context?: AIChatContext,
+  /** Per il tasto stop: annullando, la risposta non arriva all'app. */
+  signal?: AbortSignal
 ): Promise<AIChatResponse> {
   const res = await fetchWithAuth(`${API_URL}/ai-chat/`, {
     method: "POST",
+    signal,
     body: JSON.stringify({
       message,
       // Stesso limite della webapp: solo gli ultimi 10 scambi, per non far
