@@ -52,6 +52,7 @@ import GlassSurface from "../components/GlassSurface";
 import { applyTodoImportant, noteTodoImportant } from "../services/importantOverrides";
 import { onUi } from "../services/uiBus";
 import { useHeaderHeight } from "@react-navigation/elements";
+import { releaseImportantIfDone, restoreImportantIfReleased } from "../services/listImportance";
 import BottomFade from "../components/BottomFade";
 import WavingFlag from "../components/WavingFlag";
 import SwipeDismiss from "../components/SwipeDismiss";
@@ -977,6 +978,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
           : toggled;
         const sorted = sortOption === "completed" ? sortTodos(updated, "completed") : updated;
         updateListTodosCacheTodos(listId, sorted);
+        releaseImportantIfDone(listId, prev, sorted);
         return sorted;
       });
       enqueueToggleTodo(todoId).then(processQueue);
@@ -1002,7 +1004,8 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     handleToggle(id, { nativeEvent: { pageX: 0, pageY: 0 } } as unknown as GestureResponderEvent);
     // Annullando, la ToDo torna anche importante se lo era.
     if (wasImportant) handleImportantRef.current({ id, is_important: false } as Todo);
-  }, [pendingComplete, handleToggle]);
+    restoreImportantIfReleased(listId);
+  }, [pendingComplete, handleToggle, listId]);
 
   useEffect(
     () => () => {
@@ -1032,6 +1035,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
       const updated = current.filter((t) => t.id !== todoId);
       updateListTodosCacheTodos(listId, updated);
       setTodos(updated);
+      releaseImportantIfDone(listId, current, updated);
       pendingDeleteRef.current = { todo, index };
       setPendingDelete({ todo, index });
       undoTimerRef.current = setTimeout(commitPendingDelete, UNDO_MS);
@@ -1050,6 +1054,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     restored.splice(Math.min(pending.index, restored.length), 0, pending.todo);
     updateListTodosCacheTodos(listId, restored);
     setTodos(restored);
+    restoreImportantIfReleased(listId);
     playTodoUncompleteFeedback();
   }, [listId]);
 
@@ -1244,6 +1249,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
     setTodos((prev) => {
       const updated = prev.filter((x) => !selectedIds.includes(x.id));
       updateListTodosCacheTodos(listId, updated);
+      releaseImportantIfDone(listId, prev, updated);
       return updated;
     });
     Promise.all(selectedIds.map((id) => enqueueDeleteTodo(id))).then(processQueue);
@@ -1252,14 +1258,20 @@ export default function ListDetailScreen({ route, navigation }: Props) {
 
   const handleMoveTodo = (newListId: number) => {
     if (!todoToMove) return;
-    setTodos((prev) => prev.filter((t) => t.id !== todoToMove.id));
+    const before = todosRef.current;
+    const after = before.filter((t) => t.id !== todoToMove.id);
+    setTodos(after);
+    releaseImportantIfDone(listId, before, after);
     setShowMoveModal(false);
     setTodoToMove(null);
     moveTodo(todoToMove.id, newListId);
   };
 
   const handleBulkMove = (newListId: number) => {
-    setTodos((prev) => prev.filter((t) => !selectedIds.includes(t.id)));
+    const before = todosRef.current;
+    const after = before.filter((t) => !selectedIds.includes(t.id));
+    setTodos(after);
+    releaseImportantIfDone(listId, before, after);
     selectedIds.forEach((id) => moveTodo(id, newListId));
     setSelectedIds([]);
     setShowBulkMoveModal(false);
@@ -1284,6 +1296,7 @@ export default function ListDetailScreen({ route, navigation }: Props) {
         selectedIds.includes(t.id) ? { ...t, completed: bulkToggleTarget } : t
       );
       updateListTodosCacheTodos(listId, updated);
+      releaseImportantIfDone(listId, prev, updated);
       return updated;
     });
     Promise.all(idsToToggle.map((id) => enqueueToggleTodo(id))).then(processQueue);

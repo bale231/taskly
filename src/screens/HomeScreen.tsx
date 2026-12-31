@@ -49,6 +49,7 @@ import { onLaunchDone } from "../services/launchGate";
 import { useTourTarget } from "../hooks/useTourTarget";
 import TourTargetView from "../components/TourTargetView";
 import { onUi } from "../services/uiBus";
+import { onListImportanceChange, releaseImportantIfDone } from "../services/listImportance";
 import { navigationRef } from "../navigation/navigationRef";
 import type { RootStackParamList } from "../navigation/types";
 import { Button as NativeButton, ContextMenu, Host, RNHostView } from "@expo/ui/swift-ui";
@@ -477,6 +478,14 @@ export default function HomeScreen({ navigation, route }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(
+    () =>
+      onListImportanceChange((id, value) => {
+        setLists((prev) => prev.map((l) => (l.id === id ? { ...l, is_important: value } : l)));
+      }),
+    []
+  );
+
   // Quando il server conferma una creazione, l'ID temporaneo diventa quello
   // reale — nello stato della Home, nella categoria selezionata e nella cache.
   useEffect(() => {
@@ -609,6 +618,7 @@ export default function HomeScreen({ navigation, route }: Props) {
         cached.todos.map(flip)
       );
     }
+    releaseImportantIfDone(list.id, current.todos, toggled);
     enqueueToggleTodo(todoId).then(processQueue);
   };
 
@@ -704,7 +714,7 @@ export default function HomeScreen({ navigation, route }: Props) {
     showArchived ? l.is_archived : !l.is_archived
   );
 
-  const sortedLists = useMemo(() => {
+  const rankedLists = useMemo(() => {
     const sorted = [...filteredLists].sort((a, b) => {
       if (sortOption === "alphabetical") return a.name.localeCompare(b.name);
       if (sortOption === "complete") {
@@ -719,6 +729,37 @@ export default function HomeScreen({ navigation, route }: Props) {
     // Le liste importanti stanno sempre in cima (ordine relativo invariato).
     return [...sorted.filter((l) => l.is_important), ...sorted.filter((l) => !l.is_important)];
   }, [filteredLists, sortOption]);
+
+  // Uscendo dalla Home le card restano dove sono: il nuovo ordine si applica
+  // al ritorno, a transizione finita, con lo scorrimento, invece di trovarle
+  // già saltate (o vederle saltare) rientrando.
+  const [heldOrder, setHeldOrder] = useState<number[] | null>(null);
+  const shownOrderRef = useRef<number[]>([]);
+  useFocusEffect(
+    useCallback(() => {
+      let done: ReturnType<typeof setTimeout> | undefined;
+      const release = setTimeout(() => {
+        setSliding(true);
+        // Un frame dopo: l'animazione di layout dev'essere già attiva quando
+        // le card cambiano posto.
+        requestAnimationFrame(() => setHeldOrder(null));
+        done = setTimeout(() => setSliding(false), 1100);
+      }, 380);
+      return () => {
+        clearTimeout(release);
+        if (done) clearTimeout(done);
+        setSliding(false);
+        setHeldOrder(shownOrderRef.current);
+      };
+    }, [])
+  );
+  const sortedLists = useMemo(() => {
+    if (!heldOrder) return rankedLists;
+    const at = new Map(heldOrder.map((id, i) => [id, i]));
+    // Le liste nuove (non ancora viste) restano dove le mette l'ordinamento.
+    return [...rankedLists].sort((a, b) => (at.get(a.id) ?? -1) - (at.get(b.id) ?? -1));
+  }, [rankedLists, heldOrder]);
+  shownOrderRef.current = sortedLists.map((l) => l.id);
 
   const sortedCategories = useMemo(
     () => (categorySortAlpha ? [...categories].sort((a, b) => a.name.localeCompare(b.name)) : categories),

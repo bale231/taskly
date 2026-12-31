@@ -37,6 +37,8 @@ export type RootStackParamList = {
   Profile: undefined;
   FindUsers: undefined;
   FriendRequests: undefined;
+  /** Anteprima dell'import da taskly://add: i dati stanno in services/importIntent. */
+  Import: undefined;
   Friends: undefined;
 };
 

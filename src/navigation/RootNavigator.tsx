@@ -1,10 +1,11 @@
 import { DarkTheme, DefaultTheme, getStateFromPath, NavigationContainer, type LinkingOptions } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import * as Linking from "expo-linking";
 import FindUsersScreen from "../screens/FindUsersScreen";
 import ForgotPasswordScreen from "../screens/ForgotPasswordScreen";
 import FriendRequestsScreen from "../screens/FriendRequestsScreen";
+import ImportScreen from "../screens/ImportScreen";
 import ListDetailScreen from "../screens/ListDetailScreen";
 import LoginScreen from "../screens/LoginScreen";
 import RegisterScreen from "../screens/RegisterScreen";
@@ -13,6 +14,8 @@ import { useHeaderOptions } from "./headerOptions";
 import TabsNavigator from "./TabsNavigator";
 import { useTheme } from "../context/ThemeContext";
 import { navigationRef } from "./navigationRef";
+import { getPendingImport, onPendingImport, receiveImportUrl } from "../services/importIntent";
+import { isImportUrl } from "../services/importPlan";
 import { markLaunchReady } from "../services/launchGate";
 import { getAccessToken } from "../services/storage";
 import type { RootStackParamList } from "./types";
@@ -28,6 +31,9 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
  * ha una sua schermata: naviga a Login stesso con `verifyEmail: {uid,
  * token}`, che chiama l'API di verifica e mostra l'esito in una modale
  * sopra il login — niente schermata intermedia da attraversare.
+ *
+ * taskly://add?... (import della spesa) non passa da qui: vedi
+ * openPendingImport, che aspetta il login prima di mostrare l'anteprima.
  */
 const linking: LinkingOptions<RootStackParamList> = {
   prefixes: [Linking.createURL("/"), "taskly://"],
@@ -53,6 +59,7 @@ const linking: LinkingOptions<RootStackParamList> = {
     },
   },
   getStateFromPath: (path, options) => {
+    if (isImportUrl(`taskly://${path.replace(/^\//, "")}`)) return undefined;
     const match = path.match(/^\/?verify-email\/([^/]+)\/([^/]+)\/?$/);
     if (match) {
       const [, uid, token] = match;
@@ -64,6 +71,17 @@ const linking: LinkingOptions<RootStackParamList> = {
   },
 };
 
+/**
+ * Apre l'anteprima dell'import in attesa appena c'è una sessione dentro
+ * l'app: da sloggati il link resta salvato e si riapre dopo il login.
+ */
+function openPendingImport() {
+  if (!navigationRef.isReady() || !getAccessToken() || !getPendingImport()) return;
+  const routes = navigationRef.getRootState()?.routes ?? [];
+  if (!routes.some((r) => r.name === "Tabs") || routes.some((r) => r.name === "Import")) return;
+  navigationRef.navigate("Import");
+}
+
 export default function RootNavigator() {
   // Rotta iniziale decisa subito, in modo sincrono, dal token salvato: chi è
   // già loggato atterra direttamente sulla Home (che parte dalla cache)
@@ -72,6 +90,22 @@ export default function RootNavigator() {
   const [initialRoute] = useState<keyof RootStackParamList>(() =>
     getAccessToken() ? "Tabs" : "Login"
   );
+
+  useEffect(() => {
+    const off = onPendingImport(openPendingImport);
+    const sub = Linking.addEventListener("url", ({ url }) => receiveImportUrl(url));
+    Linking.getInitialURL().then(receiveImportUrl).catch(() => {});
+    return () => {
+      off();
+      sub.remove();
+    };
+  }, []);
+
+  const handleReady = useCallback(() => {
+    // La prima schermata è montata: l'animazione di avvio può dissolversi.
+    markLaunchReady();
+    openPendingImport();
+  }, []);
 
   const { tokens } = useTheme();
   const header = useHeaderOptions();
@@ -94,10 +128,8 @@ export default function RootNavigator() {
       ref={navigationRef}
       theme={navTheme}
       linking={linking}
-      onReady={() => {
-        // La prima schermata è montata: l'animazione di avvio può dissolversi.
-        markLaunchReady();
-      }}
+      onReady={handleReady}
+      onStateChange={openPendingImport}
     >
       <Stack.Navigator
         initialRouteName={initialRoute}
@@ -122,6 +154,11 @@ export default function RootNavigator() {
           name="FriendRequests"
           component={FriendRequestsScreen}
           options={{ ...header, headerShown: true, title: "Richieste di amicizia", headerBackButtonDisplayMode: "minimal" }}
+        />
+        <Stack.Screen
+          name="Import"
+          component={ImportScreen}
+          options={{ ...header, headerShown: true, title: "Importa spesa", headerBackButtonDisplayMode: "minimal" }}
         />
       </Stack.Navigator>
     </NavigationContainer>
