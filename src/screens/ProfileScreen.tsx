@@ -578,7 +578,7 @@ export default function ProfileScreen({ navigation }: Props) {
             color={t.accent}
             text="Visita il nostro sito web"
             chevron
-            onPress={() => Linking.openURL("https://todowebapp-websites.vercel.app/").catch(() => {})}
+            onPress={() => Linking.openURL("https://tasklylist.com/").catch(() => {})}
           />
           <Sep />
           <Row icon="rectangle.portrait.and.arrow.right" color={t.dark ? "#4A4A52" : "#17171A"} text="Esci dall'account" chevron onPress={handleLogout} />
