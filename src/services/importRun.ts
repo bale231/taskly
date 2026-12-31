@@ -1,4 +1,4 @@
-/** La parte di rete dell'import: trova la lista della spesa e applica il piano. */
+/** La parte di rete dell'import: le liste fra cui scegliere e il salvataggio di un articolo. */
 import { getCurrentUserJWT } from "../api/auth";
 import {
   createList,
@@ -8,51 +8,45 @@ import {
   toggleTodo,
   updateTodo,
 } from "../api/todos";
-import { buildPlan, editableLists, groceryLists, type ImportItem, type ImportList, type PlanRow } from "./importPlan";
+import {
+  buildPlan,
+  destinations,
+  type Destination,
+  type ExistingTodo,
+  type ImportItem,
+  type PlanRow,
+} from "./importPlan";
 import { kv } from "./kv";
 import { updateListTodosCacheTodos } from "./storage";
 import { emitUi } from "./uiBus";
 
 const NEW_LIST_NAME = "Spesa";
 
-async function choiceKey(): Promise<string> {
+async function lastListKey(): Promise<string> {
   const user = await getCurrentUserJWT();
   return `import:list:${user?.username ?? user?.email ?? "unknown"}`;
 }
 
-export interface ListChoice {
-  /** null = va scelta dall'utente oppure va creata (candidates vuoto). */
-  list: ImportList | null;
-  /** Liste fra cui si può scegliere. */
-  candidates: ImportList[];
+/** Le liste proposte e l'ultima usata per un import. */
+export async function loadDestinations(): Promise<{ lists: Destination[]; lastId: number | null }> {
+  const all = (await fetchAllListsForce()) as Destination[];
+  const lastId = Number(kv.getString(await lastListKey())) || null;
+  return { lists: destinations(all), lastId };
 }
 
-export async function findGroceryList(): Promise<ListChoice> {
-  const all = (await fetchAllListsForce()) as ImportList[];
-  const candidates = groceryLists(all);
-  const key = await choiceKey();
-  const savedId = Number(kv.getString(key));
-  const saved = editableLists(all).find((l) => l.id === savedId);
-  if (saved) {
-    return { list: saved, candidates: candidates.some((l) => l.id === saved.id) ? candidates : [saved, ...candidates] };
-  }
-  if (savedId) kv.remove(key);
-  return { list: candidates.length === 1 ? candidates[0] : null, candidates };
-}
-
-export async function rememberGroceryList(listId: number): Promise<void> {
-  kv.setString(await choiceKey(), String(listId));
+export async function rememberList(listId: number): Promise<void> {
+  kv.setString(await lastListKey(), String(listId));
 }
 
 /** Creata solo dopo la conferma: un link da solo non scrive mai nulla. */
-export async function createGroceryList(): Promise<ImportList> {
+export async function createGroceryList(): Promise<Destination> {
   const res = await createList(NEW_LIST_NAME, "green");
-  return { id: res.id, name: NEW_LIST_NAME, color: "green", can_edit: true };
+  return { id: res.id, name: NEW_LIST_NAME, color: "green", can_edit: true, todos: [] };
 }
 
-export async function planFor(listId: number, items: ImportItem[]): Promise<PlanRow[]> {
-  const details = await fetchListDetailsForce(listId);
-  return buildPlan(details.todos, items);
+/** I todo completi di quantità e unità (l'elenco delle liste ha solo i nomi). */
+export async function loadTodos(listId: number): Promise<ExistingTodo[]> {
+  return (await fetchListDetailsForce(listId)).todos;
 }
 
 async function applyRow(listId: number, { item, action, existing }: PlanRow): Promise<void> {
@@ -72,39 +66,21 @@ async function applyRow(listId: number, { item, action, existing }: PlanRow): Pr
   if (existing.completed) await toggleTodo(existing.id);
 }
 
-export interface ImportResult {
-  done: PlanRow[];
-  failed: PlanRow[];
+/**
+ * Rilegge la lista subito prima di scrivere: l'altra persona può averla
+ * cambiata mentre la domanda era aperta, e un «Riprova» non crea doppioni.
+ */
+export async function saveItem(listId: number, item: ImportItem): Promise<void> {
+  const [row] = buildPlan(await loadTodos(listId), [item]);
+  await applyRow(listId, row);
 }
 
-/**
- * Rilegge la lista subito prima di scrivere (l'altra persona può averla
- * cambiata mentre l'anteprima era aperta) e va avanti anche se un articolo
- * fallisce, riportando quali sono riusciti e quali no.
- */
-export async function runImport(
-  listId: number,
-  items: ImportItem[],
-  onProgress: (count: number) => void
-): Promise<ImportResult> {
-  const rows = await planFor(listId, items);
-  const result: ImportResult = { done: [], failed: [] };
-  // Al contrario: le nuove finiscono in cima, così l'ordine resta quello del link.
-  for (const row of [...rows].reverse()) {
-    try {
-      await applyRow(listId, row);
-      result.done.unshift(row);
-    } catch {
-      result.failed.unshift(row);
-    }
-    onProgress(result.done.length + result.failed.length);
-  }
+/** Allinea cache e schermate dopo un salvataggio. */
+export async function refreshList(listId: number): Promise<void> {
   try {
-    const details = await fetchListDetailsForce(listId);
-    updateListTodosCacheTodos(listId, details.todos);
+    updateListTodosCacheTodos(listId, await loadTodos(listId));
   } catch {
     // la lista si aggiornerà alla prossima apertura
   }
   emitUi("dataChanged");
-  return result;
 }

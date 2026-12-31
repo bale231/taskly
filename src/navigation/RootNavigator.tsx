@@ -158,7 +158,15 @@ export default function RootNavigator() {
         <Stack.Screen
           name="Import"
           component={ImportScreen}
-          options={{ ...header, headerShown: true, title: "Importa spesa", headerBackButtonDisplayMode: "minimal" }}
+          options={{
+            ...header,
+            headerShown: true,
+            title: "Importa spesa",
+            headerBackButtonDisplayMode: "minimal",
+            // Titolo piccolo: quello grande della schermata è la domanda.
+            headerLargeTitleEnabled: false,
+            headerTransparent: true,
+          }}
         />
       </Stack.Navigator>
     </NavigationContainer>

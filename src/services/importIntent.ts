@@ -2,7 +2,7 @@
  * L'import in attesa di conferma. Sta nello storage locale perché deve
  * sopravvivere al login (link aperto da sloggati) e alla chiusura dell'app.
  */
-import { mergeItems, parseImportUrl, type ImportRequest } from "./importPlan";
+import { mergeItems, parseImportUrl, type ImportItem, type ImportRequest } from "./importPlan";
 import { kv } from "./kv";
 
 const KEY = "import:pending";
@@ -34,6 +34,19 @@ export function getPendingImport(): PendingImport | null {
 /** Scarta l'import mostrato, ma non uno arrivato nel frattempo. */
 export function clearPendingImport(stamp: number): void {
   if (kv.getJSON<PendingImport>(KEY)?.stamp === stamp) kv.remove(KEY);
+}
+
+/**
+ * Toglie un articolo già salvato o saltato: se ci si interrompe a metà si
+ * riparte dai restanti. Un link più nuovo con un'altra quantità resta.
+ */
+export function resolvePendingItem(item: ImportItem): void {
+  const pending = kv.getJSON<PendingImport>(KEY);
+  if (!pending) return;
+  const handled = JSON.stringify(item);
+  const items = pending.items.filter((i) => JSON.stringify(i) !== handled);
+  if (items.length) kv.setJSON(KEY, { ...pending, items });
+  else kv.remove(KEY);
 }
 
 /**

@@ -156,19 +156,57 @@ function differs(item: ImportItem, todo: ExistingTodo): boolean {
   return item.description !== null && (todo.description || null) !== item.description;
 }
 
+/** L'articolo dentro una lista: con più omonimi quello ancora aperto, poi il più recente. */
+export function findTodo(todos: ExistingTodo[], title: string): ExistingTodo | undefined {
+  const name = normalizeTitle(title);
+  return todos
+    .filter((t) => normalizeTitle(t.title) === name)
+    .sort((a, b) => Number(a.completed) - Number(b.completed) || b.id - a.id)[0];
+}
+
 /**
  * Per ogni articolo: crearlo, aggiornarne la quantità (mai sommare né
- * duplicare), riaprirlo se era spuntato, oppure lasciarlo com'è. Con più
- * ToDo dello stesso nome si usa quella ancora aperta, poi la più recente.
+ * duplicare), riaprirlo se era spuntato, oppure lasciarlo com'è.
  */
 export function buildPlan(todos: ExistingTodo[], items: ImportItem[]): PlanRow[] {
   return items.map((item) => {
-    const name = normalizeTitle(item.title);
-    const existing = todos
-      .filter((t) => normalizeTitle(t.title) === name)
-      .sort((a, b) => Number(a.completed) - Number(b.completed) || b.id - a.id)[0];
+    const existing = findTodo(todos, item.title);
     if (!existing) return { item, action: "create" };
     if (existing.completed) return { item, existing, action: "reopen" };
     return { item, existing, action: differs(item, existing) ? "update" : "same" };
   });
+}
+
+// --- Scelta della lista, articolo per articolo ---
+
+/** Id fittizio della lista «Spesa» ancora da creare. */
+export const NEW_LIST_ID = 0;
+
+export interface Destination extends ImportList {
+  todos?: ExistingTodo[];
+}
+
+/** Liste scrivibili, quelle «spesa» in testa; senza nessuna «spesa» si offre di crearla. */
+export function destinations(all: Destination[]): Destination[] {
+  const editable = editableLists(all) as Destination[];
+  const grocery = groceryLists(all) as Destination[];
+  const others = editable.filter((l) => !grocery.includes(l));
+  if (grocery.length) return [...grocery, ...others];
+  return [{ id: NEW_LIST_ID, name: "Spesa", color: "green", todos: [] }, ...others];
+}
+
+/**
+ * La lista già selezionata quando si chiede dove mettere un articolo: quella
+ * che lo contiene (aperto prima che spuntato, l'ultima usata a parità),
+ * altrimenti l'ultima usata, altrimenti la prima.
+ */
+export function suggestList(lists: Destination[], title: string, lastId: number | null): number | null {
+  const matches = lists
+    .map((list) => ({ list, todo: findTodo(list.todos ?? [], title) }))
+    .filter((m) => m.todo);
+  const open = matches.filter((m) => !m.todo?.completed);
+  const pool = open.length ? open : matches;
+  const match = pool.find((m) => m.list.id === lastId) ?? pool[0];
+  if (match) return match.list.id;
+  return (lists.find((l) => l.id === lastId) ?? lists[0])?.id ?? null;
 }
